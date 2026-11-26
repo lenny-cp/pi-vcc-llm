@@ -117,6 +117,27 @@ export interface SemanticCompactionSettings {
   failureMode: "vcc-only";
 }
 
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+/**
+ * Where the semantic pass goes: the active pi model's own server when it is a local
+ * OpenAI-compatible one (a local inference manager writes that baseUrl for whichever
+ * engine runs, so the pass follows engine and port changes), otherwise the configured
+ * endpoint. Session content is never sent to a remote provider this way.
+ */
+export const resolveSemanticEndpoint = (
+  settings: SemanticCompactionSettings,
+  model: { api?: unknown; baseUrl?: unknown } | undefined,
+): string => {
+  if (model?.api !== "openai-completions" || typeof model.baseUrl !== "string") return settings.endpoint;
+  try {
+    if (!LOOPBACK_HOSTS.has(new URL(model.baseUrl).hostname)) return settings.endpoint;
+  } catch {
+    return settings.endpoint;
+  }
+  return `${model.baseUrl.replace(/\/+$/, "")}/chat/completions`;
+};
+
 const DEFAULT_SEMANTIC_COMPACTION_SETTINGS: SemanticCompactionSettings = {
   enabled: false,
   endpoint: "http://127.0.0.1:8080/v1/chat/completions",

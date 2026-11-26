@@ -9,7 +9,7 @@ import {
   isCodexContextOverflowPending,
   isCodexOutputLimitError,
 } from "../core/codex-output-limit";
-import { loadSettings, type PiVccSettings } from "../core/settings";
+import { loadSettings, resolveSemanticEndpoint, type PiVccSettings } from "../core/settings";
 import { triggerInvisibleContinue } from "../core/invisible-continue";
 import { isProactiveTriggerActive } from "./proactive-threshold";
 import { countPiVccCompactionsFromSession, ordinalSuffix } from "../core/compaction-count";
@@ -743,7 +743,10 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
     const semanticStartedAt = Date.now();
     const semanticModel = (ctx as any)?.model?.id ?? settings.semanticCompaction.model;
     return runSemanticCompaction({
-      settings: settings.semanticCompaction,
+      settings: {
+        ...settings.semanticCompaction,
+        endpoint: resolveSemanticEndpoint(settings.semanticCompaction, (ctx as any)?.model),
+      },
       model: semanticModel,
       branchEntries: branchEntries as any[],
       sources: semanticSources,

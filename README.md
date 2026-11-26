@@ -656,7 +656,14 @@ The default endpoint works with an OpenAI-compatible local server such as llama.
 ```
 
 The semantic request always uses pi's currently active model ID, so no separate
-model configuration is needed. `apiKey` is optional, so localhost works without
+model configuration is needed. When that model is served by a local
+OpenAI-compatible server (`openai-completions` with a `127.0.0.1`, `localhost` or
+`[::1]` baseUrl, as a local inference manager writes it for whichever engine
+runs), the request goes to that server's `/chat/completions` instead of
+`endpoint`, so it follows engine and port changes. `endpoint` remains the target
+for every other model; session content is never sent to a remote provider by
+this rule. Local engines on small GPUs read a long compaction input slowly, so
+raise `timeoutMs` there (up to 300000). `apiKey` is optional, so localhost works without
 authentication. When it is non-empty, pi-vcc sends it as a Bearer token and
 never includes it in warnings or debug output. `includeToolMetadata` controls
 compact tool names, selected short arguments, and success/error hints; complete
