@@ -1,6 +1,8 @@
 import { describe, it, expect } from "bun:test";
 import { formatSummary } from "../src/core/format";
+import { compile } from "../src/core/summarize";
 import type { SectionData } from "../src/sections";
+import { userMsg } from "./fixtures";
 
 const empty: SectionData = {
   sessionGoal: [],
@@ -62,12 +64,11 @@ describe("formatSummary", () => {
     expect(r).toContain("\n\n");
   });
 
-  it("wraps long lines so compaction TUI rendering stays bounded", () => {
-    const data = {
-      ...empty,
-      briefTranscript: `[assistant]\n${"word ".repeat(80)}`,
-    };
-    const r = formatSummary(data);
-    expect(Math.max(...r.split("\n").map((line) => line.length))).toBeLessThanOrEqual(120);
+  it("keeps long goal lines whole across a second compaction's merge", () => {
+    const goal = 'bitte noch "C:\\Users\\Some User\\repo\\docs\\handoff\\acceptance-tests.md" lesen und dann mit der umsetzung von plan1 beginnen';
+    const first = compile({ messages: [userMsg(goal)] });
+    const second = compile({ messages: [userMsg("weiter")], previousSummary: first });
+    const goalSection = second.split("[Session Goal]")[1].split("\n\n")[0];
+    expect(goalSection).toContain("acceptance-tests.md\" lesen und dann mit der umsetzung von plan1 beginnen");
   });
 });

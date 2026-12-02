@@ -3,7 +3,7 @@ import type { FileOps } from "../types";
 import { normalize } from "./normalize";
 import { filterNoise } from "./filter-noise";
 import { buildSections } from "./build-sections";
-import { formatSummary, capBrief, wrapLongLines } from "./format";
+import { formatSummary, capBrief } from "./format";
 import { refineBreadcrumbKey } from "./causal-keys";
 
 export interface CompileInput {
@@ -267,8 +267,7 @@ export const compile = (input: CompileInput): string => {
     : undefined;
   const merged = prev ? mergePrevious(prev, fresh) : fresh;
   if (!merged) return "";
-  const body = merged;
-  return wrapLongLines(HANDFOFF_PREAMBLE + "\n\n" + body);
+  return HANDFOFF_PREAMBLE + "\n\n" + merged;
 };
 
 const stripRecallNote = (text: string): string => {
