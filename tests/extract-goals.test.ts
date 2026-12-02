@@ -38,6 +38,21 @@ describe("extractGoals", () => {
     expect(extractGoals(blocks)).toEqual(["first goal"]);
   });
 
+  it("detects German implementation requests, also behind long pasted paths", () => {
+    const path = (name: string) =>
+      `"C:\\Users\\Some User\\Documents\\Repositories\\some-org\\scenario-builder-visual\\docs\\handoff\\${name}"`;
+    const later = (text: string) => extractGoals([
+      { kind: "user", text: "Lies bitte die README" },
+      { kind: "assistant", text: "ok" },
+      { kind: "user", text },
+    ]);
+    // The instruction starts past 200 raw chars here; the real session message looked like this.
+    const goals = later(`bitte noch ${path("acceptance-tests.md")}\n${path("doc-guidelines.md")} lesen und dann mit der umsetzung von plan1 beginnen`);
+    expect(goals).toContain("[Scope change]");
+    expect(goals.at(-1)).toContain("mit der umsetzung von plan1 beginnen");
+    expect(later("Dann starten wir mit Plan 2")).toContain("Dann starten wir mit Plan 2");
+  });
+
   it("detects scope change with explicit pivot keywords", () => {
     const blocks: NormalizedBlock[] = [
       { kind: "user", text: "Fix login bug" },

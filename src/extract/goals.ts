@@ -6,7 +6,7 @@ const SCOPE_CHANGE_RE =
   /\b(instead|actually|change of plan|forget that|new task|switch to|now I want|pivot|let'?s do|stop .* and|stattdessen|eigentlich|planänderung|neue aufgabe|wechseln wir|lass uns|gehen wir|überspringen wir|bleiben wir)\b/i;
 
 const TASK_RE =
-  /\b(fix|implement|add|create|build|refactor|debug|investigate|update|remove|delete|migrate|deploy|test|write|set up|beheben|implementieren|hinzufügen|erstellen|bauen|refaktorieren|untersuchen|prüfen|aktualisieren|entfernen|löschen|migrieren|testen|schreiben|angehen|auflösen|weitermachen)\b/i;
+  /\b(fix|implement|add|create|build|refactor|debug|investigate|update|remove|delete|migrate|deploy|test|write|set up|beheben|implementieren|hinzufügen|erstellen|bauen|refaktorieren|untersuchen|prüfen|aktualisieren|entfernen|löschen|migrieren|testen|schreiben|angehen|auflösen|weitermachen|umsetzen|umsetzung|beginnen|beginne|starten|starte)\b/i;
 
 const NOISE_SHORT_RE = /^(ok|yes|no|sure|yeah|yep|go|hi|hey|thx|thanks|ok\b.*|y|n|k)\s*[.!?]*$/i;
 const ACK_ONLY_RE =
@@ -49,6 +49,11 @@ const isSubstantiveGoal = (text: string): boolean => {
 // so that pasted outputs below the actual instruction do not trigger matches.
 const LEADING_CHARS = 200;
 
+// Quoted strings and path-like tokens carry no intent, but two pasted paths alone
+// push the actual instruction past the leading window.
+const intentText = (text: string): string =>
+  text.replace(/"[^"\n]*"|\S*[\\/]\S*/g, "").slice(0, LEADING_CHARS);
+
 const normalizeGoalLine = (line: string): string => {
   const stripped = stripLeadingBullet(line);
   const withoutAck = stripped.replace(ACK_PREFIX_RE, "").trim();
@@ -73,7 +78,7 @@ export const extractGoals = (blocks: NormalizedBlock[]): string[] => {
       continue;
     }
 
-    const leading = b.text.slice(0, LEADING_CHARS);
+    const leading = intentText(b.text);
     if (SCOPE_CHANGE_RE.test(leading)) {
       latestScopeChange = lines.slice(0, 3).map((l) => clip(l, MAX_GOAL_CHARS));
     } else if (TASK_RE.test(leading) && lines[0].length > 15) {

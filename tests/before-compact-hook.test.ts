@@ -330,4 +330,23 @@ describe("registerBeforeCompactHook: compact-all path", () => {
     expect(result.compaction.firstKeptEntryId).toBe("m4");
     expect(notifyCalls).toHaveLength(0); // no cancel notify on success
   });
+
+  test("keptTokensEst counts thinking in the kept tail", () => {
+    setConfig({ debug: false, overrideDefaultCompaction: false });
+    const { pi, invoke } = createMockPi();
+    registerBeforeCompactHook(pi);
+
+    const entries = [
+      msg("m1", "user", "go"),
+      msg("m2", "assistant", "calling tool"),
+      msg("m3", "toolResult", "result"),
+      { id: "m4", type: "message", message: { role: "assistant", content: [
+        { type: "thinking", thinking: "t".repeat(400) },
+        { type: "text", text: "done" },
+      ] } },
+    ];
+    const result = invoke(makeEvent(entries, PI_VCC_COMPACT_INSTRUCTION));
+    expect(result.compaction.firstKeptEntryId).toBe("m4");
+    expect(result.compaction.details.keptTokensEst).toBe(101); // (400 + 4) / 4
+  });
 });
