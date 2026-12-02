@@ -17,6 +17,7 @@ const settings: SemanticCompactionSettings = {
   disableThinking: true,
   includeToolMetadata: true,
   maxThinkingChars: 0,
+  maxToolOutputChars: 0,
   failureMode: "vcc-only",
 };
 const prompts = { system: "system", user: "user" };

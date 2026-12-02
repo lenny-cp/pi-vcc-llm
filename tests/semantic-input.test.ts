@@ -132,6 +132,32 @@ describe("semantic input builder", () => {
     expect(off.entries.some((entry) => entry.role === "thinking")).toBe(false);
   });
 
+  test("adds tool output only within its budget, output leaving the context first", () => {
+    const result = (id: string, text: string, isError = false) =>
+      source(id, { role: "toolResult", toolName: "read", toolCallId: id, isError, content: [{ type: "text", text }] });
+    const sources = [
+      source("u1", { role: "user", content: "Read the specs" }),
+      result("r1", "Acceptance T1.1 is binding"),
+      result("r2", "a newer file in the kept tail"),
+      result("r3", "boom", true),
+    ];
+    const build = (maxToolOutputChars: number) => buildSemanticInput({
+      previousMemoryJson: "{}",
+      maxInputChars: 5000,
+      maxToolOutputChars,
+      includeToolMetadata: true,
+      sources,
+    });
+
+    // 80 chars hold one rendered excerpt: the older one wins, errors give none.
+    const input = build(80);
+    expect(input.entries.filter((entry) => entry.role === "tool_output")).toEqual([
+      { entryId: "r1", role: "tool_output", text: "read: Acceptance T1.1 is binding" },
+    ]);
+    expect(input.text).toContain("Tool result: read failed: boom");
+    expect(build(0).entries.some((entry) => entry.role === "tool_output")).toBe(false);
+  });
+
   test("rejects a previous memory that already exceeds the budget", () => {
     expect(() => buildSemanticInput({
       previousMemoryJson: "x".repeat(101),

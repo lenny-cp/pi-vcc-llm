@@ -2,7 +2,8 @@ import { Type, type Static } from "typebox";
 import { Check, Errors } from "typebox/value";
 
 const Id = Type.String({ minLength: 1, maxLength: 80 });
-const Text = Type.String({ minLength: 1, maxLength: 240 });
+export const TEXT_MAX_CHARS = 240;
+const Text = Type.String({ minLength: 1, maxLength: TEXT_MAX_CHARS });
 const EvidenceIds = Type.Optional(Type.Array(Id, { maxItems: 4 }));
 
 const SemanticGoalSchema = Type.Object({
@@ -50,7 +51,8 @@ const BlockerSchema = Type.Object({
   evidenceEntryIds: EvidenceIds,
 }, { additionalProperties: false });
 
-const UserPreferenceSchema = Type.Object({
+/** User preferences and findings: a statement with evidence, no lifecycle. */
+const TextItemSchema = Type.Object({
   id: Id,
   text: Text,
   evidenceEntryIds: EvidenceIds,
@@ -68,11 +70,12 @@ export const SemanticMemorySchema = Type.Object({
   updatedAt: Type.String({ minLength: 1, maxLength: 40 }),
   currentState: CurrentStateSchema,
   goals: Type.Array(SemanticGoalSchema, { maxItems: 3 }),
+  findings: Type.Array(TextItemSchema, { maxItems: 6 }),
   decisions: Type.Array(SemanticDecisionSchema, { maxItems: 5 }),
   rejectedApproaches: Type.Array(RejectedApproachSchema, { maxItems: 3 }),
   openQuestions: Type.Array(OpenQuestionSchema, { maxItems: 3 }),
   blockers: Type.Array(BlockerSchema, { maxItems: 3 }),
-  preferences: Type.Array(UserPreferenceSchema, { maxItems: 5 }),
+  preferences: Type.Array(TextItemSchema, { maxItems: 5 }),
 }, { additionalProperties: false });
 
 export type SemanticMemory = Static<typeof SemanticMemorySchema>;
@@ -133,6 +136,7 @@ export const emptySemanticMemory = (updatedAt = new Date().toISOString()): Seman
   updatedAt,
   currentState: undefined,
   goals: [],
+  findings: [],
   decisions: [],
   rejectedApproaches: [],
   openQuestions: [],

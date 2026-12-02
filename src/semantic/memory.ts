@@ -6,6 +6,7 @@ import {
 } from "./client";
 import {
   SemanticMemorySchema,
+  TEXT_MAX_CHARS,
   emptySemanticMemory,
   firstSchemaIssue,
   parseSemanticMemory,
@@ -71,7 +72,9 @@ const normalizeSemanticMemory = (
         evidenceEntryIds: evidence(memory.currentState.evidenceEntryIds, knownIds),
       }
     : undefined;
-  const goals = dedupeById(memory.goals.map((item) => ({
+  const textItems = <T extends { id: string; text: string; evidenceEntryIds?: string[] }>(
+    items: T[],
+  ): T[] => dedupeById(items.map((item) => ({
     ...item,
     id: oneLine(item.id),
     text: oneLine(item.text),
@@ -105,32 +108,17 @@ const normalizeSemanticMemory = (
   })).filter((item) => item.id && item.question))
     .sort((a, b) => compareText(a.question, b.question) || compareText(a.id, b.id));
 
-  const blockers = dedupeById(memory.blockers.map((item) => ({
-    ...item,
-    id: oneLine(item.id),
-    text: oneLine(item.text),
-    evidenceEntryIds: evidence(item.evidenceEntryIds, knownIds),
-  })).filter((item) => item.id && item.text))
-    .sort((a, b) => compareText(a.text, b.text) || compareText(a.id, b.id));
-
-  const preferences = dedupeById(memory.preferences.map((item) => ({
-    ...item,
-    id: oneLine(item.id),
-    text: oneLine(item.text),
-    evidenceEntryIds: evidence(item.evidenceEntryIds, knownIds),
-  })).filter((item) => item.id && item.text))
-    .sort((a, b) => compareText(a.text, b.text) || compareText(a.id, b.id));
-
   return {
     schemaVersion: 1,
     updatedAt,
     ...(currentState?.summary ? { currentState } : {}),
-    goals,
+    goals: textItems(memory.goals),
+    findings: textItems(memory.findings),
     decisions,
     rejectedApproaches,
     openQuestions,
-    blockers,
-    preferences,
+    blockers: textItems(memory.blockers),
+    preferences: textItems(memory.preferences),
   };
 };
 
@@ -148,7 +136,9 @@ const loadSemanticMemory = (branchEntries: unknown[]): SemanticMemory | null => 
   for (let index = branchEntries.length - 1; index >= 0; index--) {
     const entry = branchEntries[index] as any;
     if (entry?.type !== "custom" || entry.customType !== SEMANTIC_MEMORY_CUSTOM_TYPE) continue;
-    const parsed = parseSemanticMemory(entry.data);
+    // Entries persisted before `findings` existed lack only that category.
+    const parsed = parseSemanticMemory(entry.data) ??
+      parseSemanticMemory({ findings: [], ...entry.data });
     if (parsed) return parsed;
   }
   return null;
@@ -172,6 +162,7 @@ const renderSemanticMemory = (memory: SemanticMemory, stale = false): string => 
   const sections = [
     section("Operational State", operationalState),
     section("Current Goals", memory.goals.map((item) => `- [${item.status}] ${item.text}`)),
+    section("Key Findings", memory.findings.map((item) => `- ${item.text}`)),
     section("Active Decisions", memory.decisions.flatMap((item) => [
       `- [${item.status}] Decision: ${item.decision}`,
       ...(item.rationale ? [`  Rationale: ${item.rationale}`] : []),
@@ -230,18 +221,26 @@ only to recover rationales, rejected alternatives and their reasons, and open qu
 thinking alone as evidence that something was decided, done, validated, or preferred by the user.
 When thinking conflicts with user, assistant, or tool entries, those entries win.
 
-Do not rewrite exact technical records such as commands, paths, ports, model names, benchmark
-values, error messages, or file contents. A separate deterministic compiler owns those facts.
+Entries with role "tool_output" are clipped excerpts of tool results such as file contents or
+command output. They show what a file or command contained; use them for findings.
+
+Do not copy exact technical records such as commands, error messages, benchmark values, or file
+contents into the memory; a separate deterministic compiler owns those. Keep a path or name
+verbatim where a finding needs it.
 
 Focus only on the current operational state, the last validated result, the next concrete action,
-goals, decisions and rationales, rejected approaches and reasons, unresolved questions, blockers,
-and durable user workflow preferences. Update the previous memory with the new entries, remove
+goals, findings, decisions and rationales, rejected approaches and reasons, unresolved questions,
+blockers, and durable user workflow preferences. Findings are what the session learned and still
+relies on: requirements or binding values from files that were read, constraints, and corrections
+of earlier assumptions (for example that a branch was already merged or a document is outdated).
+Update the previous memory with the new entries, remove
 duplicates, mark superseded or resolved items, and preserve still-relevant previous items.
 Closed items (completed goals, superseded decisions, resolved questions and blockers) are shown
 once and then removed from the previous memory you receive; do not re-add them. Hard item limits:
 ${ITEM_LIMITS}. When a category is full, keep the most relevant active items.
 
-Return valid JSON only, with no Markdown or code fences. The API enforces the output schema.
+Return valid JSON only, with no Markdown or code fences. Follow the output schema exactly: no
+extra fields, every text field at most ${TEXT_MAX_CHARS} characters.
 Keep the memory sparse: omit unsupported optional fields and use empty arrays when a category has no durable item.`;
 
 const buildSemanticPrompts = (
@@ -284,6 +283,7 @@ export const runSemanticCompaction = async (options: {
       sources: options.sources,
       includeToolMetadata: options.settings.includeToolMetadata,
       maxThinkingChars: options.settings.maxThinkingChars,
+      maxToolOutputChars: options.settings.maxToolOutputChars,
       maxInputChars: options.settings.maxInputChars,
       previousMemoryJson: previousJson,
     });

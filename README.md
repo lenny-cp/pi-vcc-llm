@@ -617,7 +617,7 @@ Config lives at `~/.pi/agent/pi-vcc-config.json` (auto-scaffolded on first load 
 
 ### Optional hybrid semantic compaction
 
-Hybrid semantic compaction adds a leading operational-state layer for current state, the last validated result, the next action, goals, decisions and rationales, rejected approaches, open questions, blockers, and durable user preferences. The trust boundary is strict:
+Hybrid semantic compaction adds a leading operational-state layer for current state, the last validated result, the next action, goals, findings, decisions and rationales, rejected approaches, open questions, blockers, and durable user preferences. Findings are what the session learned and still relies on: requirements or binding values from files that were read, constraints, and corrections of earlier assumptions. The trust boundary is strict:
 
 1. The existing deterministic VCC output remains authoritative for exact facts such as paths, commands, errors, ports, model names, configuration values, and turn order.
 2. The semantic model may only add interpretative memory. It never rewrites or replaces the VCC output.
@@ -663,6 +663,7 @@ The default endpoint works with an OpenAI-compatible local server such as llama.
     "disableThinking": true,
     "includeToolMetadata": true,
     "maxThinkingChars": 0,
+    "maxToolOutputChars": 0,
     "failureMode": "vcc-only"
   }
 }
@@ -681,6 +682,13 @@ authentication. When it is non-empty, pi-vcc sends it as a Bearer token and
 never includes it in warnings or debug output. `includeToolMetadata` controls
 compact tool names, selected short arguments, and success/error hints; complete
 tool results, file contents, diffs, logs, and images are not sent.
+`maxToolOutputChars` *(default `0`, off)* opts clipped excerpts of successful
+tool results (each up to 2,000 chars, head and tail kept) into the input, filled
+after everything else within that budget. Without them the model only knows
+that a file was read, not what it said, so findings can only come from what the
+assistant wrote about it. Output that leaves the context with this compaction
+is filled first, since the kept tail stays visible to the agent anyway. About
+`12000` covers several documents; it adds prefill time like `maxThinkingChars`.
 `maxThinkingChars` *(default `0`, off)* opts the session's assistant thinking
 blocks into the semantic input. They are filled last, newest first, within that
 budget (each block clipped to 2,000 chars, head and tail kept), and redacted
@@ -693,7 +701,7 @@ reasonable start; larger values add prefill latency against `timeoutMs`. `disabl
 structured memory update benefits more from predictable JSON and bounded
 latency than from a long hidden reasoning trace.
 
-**Privacy:** a remote endpoint receives filtered user messages and assistant prose (plus thinking when `maxThinkingChars > 0`) from the portion of the session being compacted and from the kept tail, plus the prior semantic state. Only enable a remote URL when that disclosure is acceptable. Prompts and raw model responses are not logged by this feature.
+**Privacy:** a remote endpoint receives filtered user messages and assistant prose (plus thinking when `maxThinkingChars > 0`) from the portion of the session being compacted and from the kept tail, plus clipped tool output when `maxToolOutputChars > 0`, plus the prior semantic state. Only enable a remote URL when that disclosure is acceptable. Prompts and raw model responses are not logged by this feature.
 
 Known MVP limitations: updates happen only during pi-vcc compaction; there is no semantic recall endpoint, embedding search, cross-session/global memory, confidence scoring, knowledge graph, or automatic multi-compaction reconsolidation.
 

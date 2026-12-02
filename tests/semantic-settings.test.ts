@@ -17,6 +17,7 @@ const defaults = {
   disableThinking: true,
   includeToolMetadata: true,
   maxThinkingChars: 0,
+  maxToolOutputChars: 0,
   failureMode: "vcc-only",
 };
 

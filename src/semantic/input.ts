@@ -9,7 +9,7 @@ export interface SemanticMessageSource {
 
 interface SemanticInputEntry {
   entryId?: string;
-  role: "user" | "assistant" | "tool" | "thinking";
+  role: "user" | "assistant" | "tool" | "thinking" | "tool_output";
   text: string;
 }
 
@@ -52,14 +52,15 @@ const toolCallMetadata = (part: any): string => {
   );
 };
 
-// ponytail: fixed per-block cap so one long trace cannot eat the whole thinking budget;
-// make it configurable if traces routinely carry rationale beyond head + tail.
-const MAX_THINKING_BLOCK_CHARS = 2000;
+// ponytail: fixed per-block cap so one long trace or file cannot eat a whole budget;
+// make it configurable if blocks routinely carry what matters beyond head + tail.
+const MAX_BLOCK_CHARS = 2000;
 
 const candidatesOf = (
   sources: SemanticMessageSource[],
   includeToolMetadata: boolean,
   includeThinking: boolean,
+  includeToolOutput: boolean,
 ): Candidate[] => {
   const candidates: Candidate[] = [];
   let order = 0;
@@ -85,7 +86,7 @@ const candidatesOf = (
           candidates.push({
             entryId: source.entryId,
             role: "thinking",
-            text: clip(thinking, MAX_THINKING_BLOCK_CHARS),
+            text: clip(thinking, MAX_BLOCK_CHARS),
             order: order++,
           });
         }
@@ -117,19 +118,28 @@ const candidatesOf = (
       continue;
     }
 
-    if (includeToolMetadata && message.role === "toolResult") {
+    if (message.role === "toolResult") {
       const name = typeof message.toolName === "string" ? message.toolName : "unknown";
-      const errorText = message.isError
-        ? compactWhitespace(textOf(message.content)).slice(0, 200)
-        : "";
-      candidates.push({
-        entryId: source.entryId,
-        role: "tool",
-        text: errorText
-          ? `Tool result: ${name} failed: ${errorText}`
-          : `Tool result: ${name} completed successfully`,
-        order: order++,
-      });
+      const output = compactWhitespace(textOf(message.content));
+      if (includeToolMetadata) {
+        const errorText = message.isError ? output.slice(0, 200) : "";
+        candidates.push({
+          entryId: source.entryId,
+          role: "tool",
+          text: errorText
+            ? `Tool result: ${name} failed: ${errorText}`
+            : `Tool result: ${name} completed successfully`,
+          order: order++,
+        });
+      }
+      if (includeToolOutput && !message.isError && output) {
+        candidates.push({
+          entryId: source.entryId,
+          role: "tool_output",
+          text: `${name}: ${clip(output, MAX_BLOCK_CHARS)}`,
+          order: order++,
+        });
+      }
     }
   }
 
@@ -144,8 +154,10 @@ const renderEntry = (entry: SemanticInputEntry): string => {
 export const buildSemanticInput = (options: {
   sources: SemanticMessageSource[];
   includeToolMetadata: boolean;
-  /** Budget for assistant thinking blocks; 0 excludes them. Filled last. */
+  /** Budget for assistant thinking blocks; 0 excludes them. Filled after the core entries. */
   maxThinkingChars?: number;
+  /** Budget for clipped tool-result excerpts; 0 excludes them. Filled last. */
+  maxToolOutputChars?: number;
   maxInputChars: number;
   previousMemoryJson: string;
 }): SemanticInput => {
@@ -155,19 +167,29 @@ export const buildSemanticInput = (options: {
   }
 
   const maxThinkingChars = options.maxThinkingChars ?? 0;
+  const maxToolOutputChars = options.maxToolOutputChars ?? 0;
   const candidates = candidatesOf(
     options.sources,
     options.includeToolMetadata,
     maxThinkingChars > 0,
+    maxToolOutputChars > 0,
   );
-  const priorities: SemanticInputEntry["role"][] = ["user", "assistant", "tool", "thinking"];
+  const priorities: SemanticInputEntry["role"][] = ["user", "assistant", "tool", "thinking", "tool_output"];
+  // Thinking and tool output are bulky and secondary: each only gets leftover budget, capped.
+  const caps: Partial<Record<SemanticInputEntry["role"], number>> = {
+    thinking: maxThinkingChars,
+    tool_output: maxToolOutputChars,
+  };
   const selected: Candidate[] = [];
   let remaining = remainingInitial;
 
   for (const role of priorities) {
-    const tier = candidates.filter((candidate) => candidate.role === role).reverse();
-    // Thinking is the least authoritative source: it only gets leftover budget, capped.
-    const reserved = role === "thinking" ? Math.max(0, remaining - maxThinkingChars) : 0;
+    const inRole = candidates.filter((candidate) => candidate.role === role);
+    // Newest first, except tool output: what leaves the context with this compaction
+    // comes first, while the kept tail is still visible to the agent.
+    const tier = role === "tool_output" ? inRole : inRole.reverse();
+    const cap = caps[role];
+    const reserved = cap === undefined ? 0 : Math.max(0, remaining - cap);
     remaining -= reserved;
     for (const candidate of tier) {
       if (remaining <= 0) break;

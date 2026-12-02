@@ -114,6 +114,12 @@ export interface SemanticCompactionSettings {
    * entries, newest first; redacted blocks are always skipped.
    */
   maxThinkingChars: number;
+  /**
+   * Character budget for clipped excerpts of successful tool results (file
+   * contents, command output), the source for findings. 0 (default) sends
+   * none. Filled last, output leaving the context with this compaction first.
+   */
+  maxToolOutputChars: number;
   failureMode: "vcc-only";
 }
 
@@ -149,6 +155,7 @@ const DEFAULT_SEMANTIC_COMPACTION_SETTINGS: SemanticCompactionSettings = {
   disableThinking: true,
   includeToolMetadata: true,
   maxThinkingChars: 0,
+  maxToolOutputChars: 0,
   failureMode: "vcc-only",
 };
 
@@ -210,6 +217,11 @@ const normalizeSemanticCompactionSettings = (
     disableThinking: candidate.disableThinking !== false,
     includeToolMetadata: candidate.includeToolMetadata !== false,
     maxThinkingChars: finiteNumber(candidate.maxThinkingChars, defaults.maxThinkingChars, {
+      min: 0,
+      max: 1000000,
+      integer: true,
+    }),
+    maxToolOutputChars: finiteNumber(candidate.maxToolOutputChars, defaults.maxToolOutputChars, {
       min: 0,
       max: 1000000,
       integer: true,

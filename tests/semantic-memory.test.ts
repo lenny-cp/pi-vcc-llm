@@ -24,6 +24,7 @@ const settings: SemanticCompactionSettings = {
   disableThinking: true,
   includeToolMetadata: true,
   maxThinkingChars: 0,
+  maxToolOutputChars: 0,
   failureMode: "vcc-only",
 };
 
@@ -36,6 +37,7 @@ const validMemory = (): SemanticMemory => ({
     nextAction: "Finish the implementation",
   },
   goals: [{ id: "goal-1", text: "Ship MVP", status: "active" }],
+  findings: [],
   decisions: [{
     id: "decision-1",
     decision: "Use session entries",
@@ -129,7 +131,7 @@ describe("semantic memory persistence and rendering", () => {
     for (const closed of ["Old finished goal", "Old superseded choice", "Answered question?", "Cleared blocker"]) {
       expect(user).not.toContain(closed);
     }
-    expect(body.messages[0].content).toContain("goals 3, decisions 5");
+    expect(body.messages[0].content).toContain("goals 3, findings 6, decisions 5");
   });
 
   test("renders fixed Markdown without IDs and omits empty sections", async () => {
@@ -143,6 +145,20 @@ describe("semantic memory persistence and rendering", () => {
     expect(rendered).not.toContain("goal-1");
     expect(rendered).not.toContain("## Blockers");
     expect((await runWithResponse(emptySemanticMemory())).rendered).toBe("");
+  });
+
+  test("renders findings and still loads memory persisted before findings existed", async () => {
+    const legacy: any = { ...validMemory() };
+    delete legacy.findings;
+    let body: any;
+    const { rendered } = await runWithResponse({
+      ...validMemory(),
+      findings: [{ id: "f1", text: "Branch feature/x is already merged into main" }],
+    }, [
+      { type: "custom", customType: SEMANTIC_MEMORY_CUSTOM_TYPE, data: legacy },
+    ], (captured) => { body = captured; });
+    expect(body.messages[1].content).toContain("Ship MVP");
+    expect(rendered).toContain("## Key Findings\n- Branch feature/x is already merged into main");
   });
 
   test("repairs a schema-violating answer instead of discarding it", async () => {
