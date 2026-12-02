@@ -258,7 +258,7 @@ const mergePrevious = (prev: string, fresh: string): string => {
 
 export const compile = (input: CompileInput): string => {
   const blocks = filterNoise(normalize(input.messages));
-  const data = buildSections({ blocks });
+  const data = buildSections({ blocks, extraModified: input.fileOps?.modifiedFiles });
   const fresh = formatSummary(data);
   // Strip any legacy RECALL_NOTE baked into prev summary (pre-fix format)
   // so merge doesn't re-stack it inside the brief.

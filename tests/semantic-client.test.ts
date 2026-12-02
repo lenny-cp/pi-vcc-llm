@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import {
   SemanticClientError,
+  httpFetch,
   requestSemanticCompletion,
 } from "../src/semantic/client";
 import type { SemanticCompactionSettings } from "../src/core/settings";
@@ -142,6 +145,34 @@ describe("OpenAI-compatible semantic client", () => {
     } catch (error) {
       expect(error).toBeInstanceOf(SemanticClientError);
       expect((error as SemanticClientError).code).toBe("aborted");
+    }
+  });
+});
+
+describe("httpFetch", () => {
+  test("posts the body and returns status and payload; abort rejects", async () => {
+    const server = createServer((req, res) => {
+      let body = "";
+      req.on("data", (c) => { body += c; });
+      req.on("end", () => {
+        if (body === "hang") return; // never answers
+        res.statusCode = 201;
+        res.end(`${req.method} ${req.headers["content-type"]} ${body}`);
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+    try {
+      const response = await httpFetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+      expect(response.status).toBe(201);
+      expect(await response.text()).toBe("POST application/json {}");
+      const controller = new AbortController();
+      const pending = httpFetch(url, { method: "POST", body: "hang", signal: controller.signal });
+      controller.abort();
+      await expect(pending).rejects.toThrow();
+    } finally {
+      server.closeAllConnections();
+      server.close();
     }
   });
 });

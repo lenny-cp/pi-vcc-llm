@@ -18,7 +18,7 @@ const ACK_PREFIX_RE =
 // or meta-prompt boilerplate (command templates like `/issues` that start with "For each issue:"
 // followed by numbered "Read the issue in full..." steps).
 const NON_GOAL_RE =
-  /^\s*[\[│├└─╭╰]|```|^\s*(=[A-Z]+\(|function |const |let |var |import |export |class )|^(https?:|file:|\/[A-Za-z])|\\n|^\s*For each\b|\bin full\b[^\n]*\b(comments|issue|issues|PRs?|linked)\b/;
+  /^\s*[\[│├└─╭╰]|```|^\s*(=[A-Z]+\(|function |const |let |var |import |export |class )|^(https?:|file:|\/[A-Za-z])|^\s*(?:"[A-Za-z]:\\[^"\n]*"|[A-Za-z]:\\\S*)\s*$|\\n|^\s*For each\b|\bin full\b[^\n]*\b(comments|issue|issues|PRs?|linked)\b/;
 
 // Signals that the rest of the user message is a command template (e.g. /issues),
 // in which case we should stop collecting goals at the signal line.
@@ -54,6 +54,19 @@ const LEADING_CHARS = 200;
 const intentText = (text: string): string =>
   text.replace(/"[^"\n]*"|\S*[\\/]\S*/g, "").slice(0, LEADING_CHARS);
 
+// A bare go-ahead ("ja bitte umsetzen", "please continue") has no goal of its own:
+// it answers the assistant's last question, or just resumes after a stop.
+const BARE_ANSWER_RE =
+  /^(?:(?:ja|jep|yes|yep|ok|okay|sure|gerne|klar|super|perfekt|prima|bitte|please|und|and|dann|then)[\s,.!]*)*(?:continue|go on|go ahead|proceed|do it|weiter|mach weiter|weitermachen|fortfahren|machen|mach das|umsetzen|loslegen|los)?[\s,.!]*$/i;
+
+// ponytail: sentence split on ". " / "! " misreads abbreviations like "z. B.";
+// only the last sentence of the question line is kept.
+const lastQuestion = (text: string): string | undefined => {
+  const line = nonEmptyLines(text).slice(-3).reverse().find((l) => /\?[*_`)\s]*$/.test(l));
+  const sentence = line?.split(/(?<=[.!])\s+/).pop()?.replace(/[*_`]/g, "").trim();
+  return sentence ? clip(sentence, MAX_GOAL_CHARS) : undefined;
+};
+
 const normalizeGoalLine = (line: string): string => {
   const stripped = stripLeadingBullet(line);
   const withoutAck = stripped.replace(ACK_PREFIX_RE, "").trim();
@@ -63,9 +76,18 @@ const normalizeGoalLine = (line: string): string => {
 export const extractGoals = (blocks: NormalizedBlock[]): string[] => {
   const goals: string[] = [];
   let latestScopeChange: string[] | null = null;
+  let lastAssistantText = "";
 
   for (const b of blocks) {
+    if (b.kind === "assistant") lastAssistantText = b.text;
     if (b.kind !== "user") continue;
+    const text = b.text.trim();
+    if (text.length <= 60 && BARE_ANSWER_RE.test(text)) {
+      const question = lastQuestion(lastAssistantText);
+      if (question && goals.length === 0) goals.push(question);
+      else if (question) latestScopeChange = [question];
+      continue;
+    }
     const rawLines = nonEmptyLines(b.text);
     const truncated = truncateAtTemplate(rawLines);
     const lines = collapseSkillLines(truncated.filter(isSubstantiveGoal))

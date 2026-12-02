@@ -1,5 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "os";
 import { join } from "path";
 import {
@@ -14,22 +16,36 @@ const SEMANTIC_SUMMARY_MARKER = "<!-- pi-vcc-semantic:v1 -->";
 
 let directory: string;
 let configPath: string;
-let originalFetch: typeof fetch;
+// A real local endpoint: the client posts through node:http, not global fetch.
+let server: Server;
+let endpoint: string;
+let requests = 0;
+let respond: (body: any) => unknown;
+const reply = (content: string) => () => ({ choices: [{ message: { content } }] });
 
-beforeAll(() => {
+beforeAll(async () => {
   directory = mkdtempSync(join(tmpdir(), "pi-vcc-semantic-hook-"));
   configPath = join(directory, "pi-vcc-config.json");
   process.env.PI_VCC_CONFIG_PATH = configPath;
-  originalFetch = globalThis.fetch;
+  server = createServer((req, res) => {
+    let raw = "";
+    req.on("data", (chunk) => { raw += chunk; });
+    req.on("end", () => {
+      requests++;
+      res.end(JSON.stringify(respond(JSON.parse(raw))));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/chat/completions`;
 });
 
 afterEach(() => {
-  globalThis.fetch = originalFetch;
+  requests = 0;
 });
 
 afterAll(() => {
   delete process.env.PI_VCC_CONFIG_PATH;
-  globalThis.fetch = originalFetch;
+  server.close();
   rmSync(directory, { recursive: true, force: true });
 });
 
@@ -88,7 +104,7 @@ const writeConfig = (semanticCompaction: Record<string, unknown>) => {
   writeFileSync(configPath, JSON.stringify({
     overrideDefaultCompaction: true,
     debug: false,
-    semanticCompaction,
+    semanticCompaction: { endpoint, ...semanticCompaction },
   }));
 };
 
@@ -118,28 +134,22 @@ const semanticResponse = {
 describe("semantic compaction hook integration", () => {
   test("disabled mode stays synchronous and performs no semantic side effects", () => {
     writeConfig({ enabled: false });
-    let fetchCalls = 0;
-    globalThis.fetch = (async () => {
-      fetchCalls++;
-      throw new Error("must not run");
-    }) as typeof fetch;
+    respond = reply("must not run");
     const mock = createMock();
     const result = mock.invoke();
     expect(result).not.toBeInstanceOf(Promise);
     expect(result.compaction.summary).not.toContain(SEMANTIC_SUMMARY_MARKER);
-    expect(fetchCalls).toBe(0);
+    expect(requests).toBe(0);
     expect(mock.appended).toHaveLength(0);
   });
 
   test("appends validated B-active memory and deterministic Markdown", async () => {
     writeConfig({ enabled: true });
     let requestBody: any;
-    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
-      requestBody = JSON.parse(String(init?.body));
-      return new Response(JSON.stringify({
-        choices: [{ message: { content: JSON.stringify(semanticResponse) } }],
-      }), { status: 200 });
-    }) as typeof fetch;
+    respond = (body) => {
+      requestBody = body;
+      return reply(JSON.stringify(semanticResponse))();
+    };
 
     const mock = createMock();
     const result = await mock.invoke();
@@ -165,9 +175,7 @@ describe("semantic compaction hook integration", () => {
 
   test("invalid model JSON fails open without persisting or exposing response text", async () => {
     writeConfig({ enabled: true });
-    globalThis.fetch = (async () => new Response(JSON.stringify({
-      choices: [{ message: { content: "SECRET invalid markdown" } }],
-    }), { status: 200 })) as typeof fetch;
+    respond = reply("SECRET invalid markdown");
     const mock = createMock();
     const result = await mock.invoke();
     expect(result.compaction.summary).not.toContain(SEMANTIC_SUMMARY_MARKER);
@@ -186,9 +194,7 @@ describe("semantic compaction hook integration", () => {
 
   test("failed pass keeps the last persisted memory, marked as stale", async () => {
     writeConfig({ enabled: true });
-    globalThis.fetch = (async () => new Response(JSON.stringify({
-      choices: [{ message: { content: "SECRET invalid markdown" } }],
-    }), { status: 200 })) as typeof fetch;
+    respond = reply("SECRET invalid markdown");
     const mock = createMock();
     const branch = [
       ...messages(),
@@ -206,9 +212,7 @@ describe("semantic compaction hook integration", () => {
 
   test("persistence failure discards the semantic suffix and fails open", async () => {
     writeConfig({ enabled: true });
-    globalThis.fetch = (async () => new Response(JSON.stringify({
-      choices: [{ message: { content: JSON.stringify(semanticResponse) } }],
-    }), { status: 200 })) as typeof fetch;
+    respond = reply(JSON.stringify(semanticResponse));
     const mock = createMock({ appendThrows: true });
     const result = await mock.invoke();
     expect(result.compaction.summary).not.toContain(SEMANTIC_SUMMARY_MARKER);
@@ -218,9 +222,7 @@ describe("semantic compaction hook integration", () => {
 
   test("replaces rather than stacks the semantic suffix across compactions", async () => {
     writeConfig({ enabled: true });
-    globalThis.fetch = (async () => new Response(JSON.stringify({
-      choices: [{ message: { content: JSON.stringify(semanticResponse) } }],
-    }), { status: 200 })) as typeof fetch;
+    respond = reply(JSON.stringify(semanticResponse));
     const first = createMock();
     const firstResult = await first.invoke();
     const priorState = first.appended[0].data;

@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { writeFileSync } from "fs";
+import { statSync, writeFileSync } from "fs";
+import { resolve } from "path";
 import { compile, type CompileInput } from "../core/summarize";
 import {
   CODEX_CONTEXT_OVERFLOW_COMPACT_INSTRUCTION,
@@ -209,6 +210,45 @@ function estimateMessageTokens(message: { content: unknown }): number {
 
 const sumTokens = (list: EntryWithMessage[]): number =>
   list.reduce((sum, e) => sum + estimateMessageTokens(e.message), 0);
+
+const PATH_TOKEN_RE = /"([^"\n]{1,259})"|'([^'\n]{1,259})'|([^\s"'`;|&<>(){}=,]+\.[A-Za-z0-9]{1,10})/g;
+const MAX_PATH_CHECKS = 300;
+
+/** Files changed through bash (python heredocs, `sed -i`, generators) never
+ * appear as edit/write calls. Any file a summarized tool call names whose mtime
+ * is newer than the range's first message changed within this range.
+ * ponytail: also lists files another process changed meanwhile (still true);
+ * a file named only in prose is not checked. */
+export function detectChangedFiles(messages: any[], cwd: string | undefined): string[] {
+  const since = messages.find((m) => typeof m?.timestamp === "number")?.timestamp;
+  if (!cwd || since === undefined) return [];
+  const seen = new Set<string>();
+  const changed: string[] = [];
+  for (const message of messages) {
+    if (message?.role !== "assistant" || !Array.isArray(message.content)) continue;
+    for (const part of message.content) {
+      if (part?.type !== "toolCall") continue;
+      for (const [key, value] of Object.entries(part.arguments ?? {})) {
+        // File bodies of write/edit calls; their path argument is checked anyway.
+        if (typeof value !== "string" || /^(content|new_?text|old_?text)$/i.test(key)) continue;
+        const candidates = [value, ...[...value.matchAll(PATH_TOKEN_RE)].map((m) => m[1] ?? m[2] ?? m[3])];
+        for (const candidate of candidates) {
+          const path = candidate.trim();
+          if (!path || path.includes("\n") || path.length > 259) continue;
+          const full = resolve(cwd, path);
+          if (seen.has(full)) continue;
+          if (seen.size >= MAX_PATH_CHECKS) return changed;
+          seen.add(full);
+          try {
+            const stat = statSync(full, { throwIfNoEntry: false });
+            if (stat?.isFile() && stat.mtimeMs > since) changed.push(path);
+          } catch {}
+        }
+      }
+    }
+  }
+  return changed;
+}
 
 /** Find a completed tool-cycle boundary within `suffix` such that the kept
  * tail (suffix[boundary+1 .. end]) fits within `budgetTokens`, keeping as
@@ -679,10 +719,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
     const compileInput: CompileInput = {
       messages,
       previousSummary: stripSemanticSummary(preparation.previousSummary),
-      fileOps: {
-        readFiles: [...preparation.fileOps.read],
-        modifiedFiles: [...preparation.fileOps.written, ...preparation.fileOps.edited],
-      },
+      fileOps: { modifiedFiles: detectChangedFiles(messages, (ctx as any)?.cwd) },
     };
 
     const summary = compile(compileInput);

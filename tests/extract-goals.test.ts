@@ -53,6 +53,19 @@ describe("extractGoals", () => {
     expect(later("Dann starten wir mit Plan 2")).toContain("Dann starten wir mit Plan 2");
   });
 
+  it("drops a bare go-ahead, or resolves it to the assistant's question", () => {
+    const question = "Soll ich zuerst die zwei offenen Punkte aus Schritt 1 schließen (ponytail-Kommentare + Tests), dann weitermachen?";
+    const goals = extractGoals([
+      { kind: "user", text: "please continue" },
+      { kind: "assistant", text: "Tests pass." },
+      // A line that is only a pasted path is not a goal.
+      { kind: "user", text: 'stop please document our changes first\n"C:\\Users\\Some User\\docs\\doc-guidelines.md"' },
+      { kind: "assistant", text: `Dokumentation steht.\nIch habe bewusst **nicht** mit Schritt 2 begonnen. ${question}` },
+      { kind: "user", text: "ja bitte umsetzen" },
+    ]);
+    expect(goals).toEqual(["stop please document our changes first", "[Scope change]", question]);
+  });
+
   it("detects scope change with explicit pivot keywords", () => {
     const blocks: NormalizedBlock[] = [
       { kind: "user", text: "Fix login bug" },

@@ -677,7 +677,9 @@ runs), the request goes to that server's `/chat/completions` instead of
 `endpoint`, so it follows engine and port changes. `endpoint` remains the target
 for every other model; session content is never sent to a remote provider by
 this rule. Local engines on small GPUs read a long compaction input slowly, so
-raise `timeoutMs` there (up to 300000). `apiKey` is optional, so localhost works without
+raise `timeoutMs` there (up to 1800000; at 3 tokens/s a full answer takes
+several minutes). The request uses `node:http` rather than `fetch`, whose
+built-in 300 s header timeout would otherwise cut such runs short. `apiKey` is optional, so localhost works without
 authentication. When it is non-empty, pi-vcc sends it as a Bearer token and
 never includes it in warnings or debug output. `includeToolMetadata` controls
 compact tool names, selected short arguments, and success/error hints; complete

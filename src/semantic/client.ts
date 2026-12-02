@@ -1,4 +1,31 @@
+import http from "node:http";
+import https from "node:https";
 import type { SemanticCompactionSettings } from "../core/settings";
+
+// Node's global fetch (undici) fails any request whose response headers take
+// longer than 300 s. A non-streamed completion only sends headers once it is
+// done, which slow local models exceed; node:http has no such cap, so
+// timeoutMs alone decides.
+export const httpFetch = (url: string, init: RequestInit): Promise<Response> =>
+  new Promise((resolve, reject) => {
+    const target = new URL(url);
+    const request = (target.protocol === "https:" ? https : http).request(
+      target,
+      {
+        method: init.method,
+        headers: init.headers as Record<string, string>,
+        signal: init.signal ?? undefined,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("error", reject);
+        res.on("end", () => resolve(new Response(Buffer.concat(chunks), { status: res.statusCode })));
+      },
+    );
+    request.on("error", reject);
+    request.end(init.body as string);
+  });
 
 export type SemanticClientFailure =
   | "aborted"
@@ -32,7 +59,7 @@ export const requestSemanticCompletion = async (options: {
   prompts: SemanticCompletionPrompts;
   jsonSchema?: SemanticJsonSchema;
   signal?: AbortSignal;
-  fetchImpl?: typeof fetch;
+  fetchImpl?: (url: string, init: RequestInit) => Promise<Response>;
 }): Promise<string> => {
   const controller = new AbortController();
   let timedOut = false;
@@ -53,7 +80,7 @@ export const requestSemanticCompletion = async (options: {
     let response: Response;
     try {
       if (controller.signal.aborted) throw new SemanticClientError("aborted");
-      response = await (options.fetchImpl ?? fetch)(options.settings.endpoint, {
+      response = await (options.fetchImpl ?? httpFetch)(options.settings.endpoint, {
         method: "POST",
         headers,
         signal: controller.signal,

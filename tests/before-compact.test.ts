@@ -1,5 +1,8 @@
 import { describe, test, expect } from "bun:test";
-import { buildOwnCut } from "../src/hooks/before-compact";
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+import { buildOwnCut, detectChangedFiles } from "../src/hooks/before-compact";
 
 const msg = (id: string, role: "user" | "assistant" | "toolResult", content = "x") => ({
   id,
@@ -411,5 +414,34 @@ describe("buildOwnCut oversized-turn guard (maxKeptTokens)", () => {
     expect(r.compactAll).toBe(false);
     expect(r.firstKeptEntryId).toBe("u2");
     expect(r.messages).toHaveLength(2); // u1, a1
+  });
+});
+
+describe("detectChangedFiles", () => {
+  test("lists files a tool call names that changed after the range began", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-vcc-mtime-"));
+    const since = Date.now() - 60_000;
+    for (const name of ["changed.ts", "untouched.ts", "CURRENT_TASK.md"]) writeFileSync(join(dir, name), "x");
+    const old = new Date(since - 60_000);
+    utimesSync(join(dir, "untouched.ts"), old, old);
+    const call = (name: string, args: Record<string, unknown>) => ({ type: "toolCall", name, arguments: args });
+    const messages = [
+      { role: "user", content: "go", timestamp: since },
+      { role: "assistant", content: [
+        call("read", { path: "untouched.ts" }),
+        call("bash", { command: `python3 - <<'EOF'
+p = "changed.ts"
+open(p, "w").write("y")
+EOF
+cat CURRENT_TASK.md missing.ts` }),
+      ] },
+    ];
+    try {
+      expect(detectChangedFiles(messages, dir)).toEqual(["changed.ts", "CURRENT_TASK.md"]);
+      // Without timestamps (old transcripts, fixtures) nothing is guessed.
+      expect(detectChangedFiles(messages.map(({ timestamp: _, ...m }: any) => m), dir)).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

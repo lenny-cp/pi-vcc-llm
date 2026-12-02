@@ -197,7 +197,7 @@ const normalizeSemanticCompactionSettings = (
     apiKey: typeof candidate.apiKey === "string" ? candidate.apiKey : defaults.apiKey,
     timeoutMs: finiteNumber(candidate.timeoutMs, defaults.timeoutMs, {
       min: 1,
-      max: 300000,
+      max: 1800000,
       integer: true,
     }),
     maxInputChars: finiteNumber(candidate.maxInputChars, defaults.maxInputChars, {

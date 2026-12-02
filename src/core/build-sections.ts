@@ -36,6 +36,8 @@ interface BuildSectionsInput {
   blocks: NormalizedBlock[];
   /** Pre-built tool-call → tool-result look-ahead index. Built once, shared across extractors. */
   toolResultIndex?: ToolResultIndex;
+  /** Files changed outside edit/write calls (bash, scripts), listed under Modified. */
+  extraModified?: string[];
 }
 
 const BLOCKER_RE =
@@ -332,6 +334,7 @@ export const buildSections = (input: BuildSectionsInput): SectionData => {
   // performed independently, each re-scanning the same tool results with
   // overlapping regex patterns.
   const fileAndSymbols = extractFileAndSymbolData(blocks, tri);
+  for (const p of input.extraModified ?? []) fileAndSymbols.fileActivity.modified.add(p);
 
   const briefSections = buildBriefSections(blocks);
   const sessionGoal = extractGoals(blocks);
