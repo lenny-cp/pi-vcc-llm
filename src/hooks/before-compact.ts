@@ -792,7 +792,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
       branchEntries: branchEntries as any[],
       sources: semanticSources,
       signal: (event as any).signal,
-    }).then(({ memory, rendered }) => {
+    }).then(({ memory, rendered, schemaIssue }) => {
       try {
         pi.appendEntry(SEMANTIC_MEMORY_CUSTOM_TYPE, memory);
       } catch {
@@ -801,6 +801,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
       const semanticCompaction = {
         status: rendered ? "success" as const : "empty" as const,
         model: semanticModel,
+        ...(schemaIssue ? { schemaIssue } : {}),
         durationMs: Date.now() - semanticStartedAt,
       };
       if (!rendered) {
@@ -843,6 +844,9 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
               status: "failed" as const,
               model: semanticModel,
               failureCode,
+              ...(error instanceof SemanticCompactionError && error.schemaIssue
+                ? { schemaIssue: error.schemaIssue }
+                : {}),
               durationMs: Date.now() - semanticStartedAt,
             },
           },

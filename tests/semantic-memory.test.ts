@@ -145,6 +145,36 @@ describe("semantic memory persistence and rendering", () => {
     expect((await runWithResponse(emptySemanticMemory())).rendered).toBe("");
   });
 
+  test("repairs a schema-violating answer instead of discarding it", async () => {
+    // What an engine without a grammar decoder lets through.
+    const answer: any = {
+      ...validMemory(),
+      extra: "stray field",
+      preferences: [{ id: "pref", text: "x".repeat(300) }],
+      goals: [1, 2, 3, 4].map((n) => ({ id: `g${n}`, text: `Goal ${n}`, status: "active" })),
+      decisions: [
+        { id: "ok", decision: "Keep this", status: "active", rationale: null },
+        { id: "bad", decision: "Drop this", status: "accepted" },
+      ],
+    };
+    delete answer.blockers;
+    const result = await runWithResponse(answer);
+    expect(result.schemaIssue).toBeDefined();
+    expect(result.schemaIssue).not.toContain("xxx");
+    expect(result.memory.preferences[0].text).toHaveLength(240);
+    expect(result.memory.goals).toHaveLength(3);
+    expect(result.memory.decisions.map((item) => item.id)).toEqual(["ok"]);
+    expect(result.memory.blockers).toEqual([]);
+    expect(result.rendered).toContain("Decision: Keep this");
+  });
+
+  test("still fails a non-object answer, with a content-free schema issue", async () => {
+    await expect(runWithResponse(["SECRET"] as any)).rejects.toMatchObject({
+      code: "schema-validation",
+      schemaIssue: "/: must be object",
+    });
+  });
+
   test("strips only the versioned semantic suffix before deterministic recompilation", async () => {
     const deterministic = "VCC summary\n\n[Earlier Turns]\n- work";
     const { rendered } = await runWithResponse(validMemory());

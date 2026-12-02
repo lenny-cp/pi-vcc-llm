@@ -262,6 +262,8 @@ For explicit `/pi-vcc` compactions, pi-vcc also expands the durable execution tr
 
 Pi splits the conversation at the **last user message**. Everything after — the **kept tail** — stays intact and untouched. pi-vcc only summarizes the older portion before that cut point.
 
+When that tail is larger than pi's `compaction.keepRecentTokens` for the active model (default 20,000; set per model under `compaction.modelOverrides` in `~/.pi/agent/settings.json`), pi-vcc moves the cut forward to a completed tool cycle so the tail fits that target. A turn with no such boundary under the target is still kept whole as long as it fits the context window minus the model's output budget; only beyond that is it split harder or compacted entirely. One long agentic turn (a single user prompt) is cut by the same target. Without the target, a tail that merely fit the window could leave the compaction almost nothing to free.
+
 ### Compacted message structure
 
 ```
@@ -608,7 +610,7 @@ Config lives at `~/.pi/agent/pi-vcc-config.json` (auto-scaffolded on first load 
   - **`reserveTokens`**: tokens to reserve for the LLM response. Overrides pi-core's global `compaction.reserveTokens` for matching models. Controls *when* compaction triggers: `contextTokens > contextWindow − reserveTokens`. A higher value compacts earlier (more conservative); a lower value lets context grow larger. Takes precedence over `compactAtTokens` and `compactPercent` when multiple are set.
   - **`compactAtTokens`**: absolute context token count where compaction triggers: `contextTokens > compactAtTokens`. Useful when you want the same trigger point across models with different context windows, such as `{ "compactAtTokens": 150000 }`. Takes precedence over `compactPercent` when both are set.
   - **`compactPercent`**: compaction trigger as a percentage of context window (1–99). Compaction fires when `contextTokens > contextWindow × compactPercent / 100`. E.g. `65` means "compact when context is 65% full". Ignored when `reserveTokens` or `compactAtTokens` is also set.
-  - **`keepRecentTokens`** *(optional)*: advisory token budget for pi-core's default compaction. Pi-vcc's own `buildOwnCut` uses task-boundary heuristics, so this only affects pi-core's cut when `overrideDefaultCompaction` is `false`.
+  - **`keepRecentTokens`** *(optional, not read)*: has no effect. The kept-tail target comes from pi's own `compaction.keepRecentTokens` / `compaction.modelOverrides` in `~/.pi/agent/settings.json` (see [How compaction works](#how-compaction-works)).
 - **`globalThreshold`** *(default: none)*: global threshold applied to all models not matched by `modelThresholds`. Uses `reserveTokens`, `compactAtTokens`, or `compactPercent`. If omitted, pi-core's global `compaction.reserveTokens` applies (no override).
 - **`defaultThreshold`** *(default: none, deprecated)*: use `globalThreshold` instead. Backward compatible — still works.
 - **`semanticCompaction`** *(default: disabled)*: optionally adds a validated operational-state block before the deterministic VCC evidence. See below.
@@ -620,13 +622,24 @@ Hybrid semantic compaction adds a leading operational-state layer for current st
 1. The existing deterministic VCC output remains authoritative for exact facts such as paths, commands, errors, ports, model names, configuration values, and turn order.
 2. The semantic model may only add interpretative memory. It never rewrites or replaces the VCC output.
 3. The request uses API-level JSON Schema structured output. Model output is parsed as JSON, checked against the same closed versioned schema, normalized, and rendered by pi-vcc. Evidence IDs that do not match a real session entry are dropped. Free-form model Markdown is never appended.
-4. Any endpoint, timeout, abort, HTTP, JSON, schema, or persistence failure returns the normal VCC-only compaction result.
+4. An answer that breaks the schema is repaired without inventing content: over-long text is cut, unknown fields are removed, items that still fail (an unknown status, a missing required field) are dropped, and missing categories become empty. Only an answer that is not a JSON object fails validation.
+5. Any endpoint, timeout, abort, HTTP, JSON, schema, or persistence failure keeps the last persisted semantic state, marked as possibly outdated, in front of the VCC output, or returns the VCC-only result when there is none yet.
+
+Not every engine enforces the schema while decoding. llama.cpp turns it into a
+grammar; PolyStrata has no grammar decoder, puts the schema into the prompt and,
+without the optional `jsonschema` package, only checks that the answer is one
+JSON object. The repair above exists for those engines. With `jsonschema`
+installed, PolyStrata answers a schema violation with HTTP 502 instead, which
+pi-vcc can no longer repair.
 
 On success, the rendered `# OPERATIONAL STATE` block appears before the
 deterministic VCC evidence. On every enabled run, `compaction.details` records
 the semantic status (`success`, `empty`, or `failed`), model, duration, and a
-safe failure code when applicable. `truncated` means the model hit
-`maxOutputTokens` before finishing the JSON; raise it if that recurs.
+safe failure code when applicable. `schemaIssue` names the first schema
+violation as path and rule (for example `/preferences/0/text: must not have more
+than 240 characters`), also when the repair succeeded; it never contains model
+text. `truncated` means the model hit `maxOutputTokens` before finishing the
+JSON; raise it if that recurs.
 
 Closed items (completed goals, superseded decisions, resolved questions and
 blockers) are rendered once, in the compaction that closes them, and are then
@@ -680,7 +693,7 @@ reasonable start; larger values add prefill latency against `timeoutMs`. `disabl
 structured memory update benefits more from predictable JSON and bounded
 latency than from a long hidden reasoning trace.
 
-**Privacy:** a remote endpoint receives filtered user messages and assistant prose (plus thinking when `maxThinkingChars > 0`) from the portion of the session being compacted, plus the prior semantic state. Only enable a remote URL when that disclosure is acceptable. Prompts and raw model responses are not logged by this feature.
+**Privacy:** a remote endpoint receives filtered user messages and assistant prose (plus thinking when `maxThinkingChars > 0`) from the portion of the session being compacted and from the kept tail, plus the prior semantic state. Only enable a remote URL when that disclosure is acceptable. Prompts and raw model responses are not logged by this feature.
 
 Known MVP limitations: updates happen only during pi-vcc compaction; there is no semantic recall endpoint, embedding search, cross-session/global memory, confidence scoring, knowledge graph, or automatic multi-compaction reconsolidation.
 

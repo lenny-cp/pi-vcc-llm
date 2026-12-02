@@ -7,7 +7,9 @@ import {
 import {
   SemanticMemorySchema,
   emptySemanticMemory,
+  firstSchemaIssue,
   parseSemanticMemory,
+  repairSemanticMemory,
   type SemanticMemory,
 } from "./schema";
 import {
@@ -27,7 +29,11 @@ export type SemanticFailureCode =
   | "internal";
 
 export class SemanticCompactionError extends Error {
-  constructor(public readonly code: SemanticFailureCode) {
+  constructor(
+    public readonly code: SemanticFailureCode,
+    /** First schema violation ("path: rule"), never model text. */
+    public readonly schemaIssue?: string,
+  ) {
     super(code);
     this.name = "SemanticCompactionError";
   }
@@ -266,7 +272,7 @@ export const runSemanticCompaction = async (options: {
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
   now?: () => string;
-}): Promise<{ memory: SemanticMemory; rendered: string }> => {
+}): Promise<{ memory: SemanticMemory; rendered: string; schemaIssue?: string }> => {
   const now = options.now ?? (() => new Date().toISOString());
   const previous = withoutClosedItems(
     loadSemanticMemory(options.branchEntries) ?? emptySemanticMemory(now()),
@@ -312,8 +318,13 @@ export const runSemanticCompaction = async (options: {
   } catch {
     throw new SemanticCompactionError("invalid-json");
   }
-  const parsed = parseSemanticMemory(decoded);
-  if (!parsed) throw new SemanticCompactionError("schema-validation");
+  // Recorded even when the repair succeeds, so what the model got wrong stays visible.
+  const schemaIssue = firstSchemaIssue(decoded);
+  const repaired = schemaIssue ? repairSemanticMemory(decoded, now()) : decoded;
+  const parsed = parseSemanticMemory(repaired);
+  if (!parsed) {
+    throw new SemanticCompactionError("schema-validation", firstSchemaIssue(repaired));
+  }
   // Evidence must point at real entries: drop IDs the model invented.
   const knownIds = new Set(
     [
@@ -322,7 +333,7 @@ export const runSemanticCompaction = async (options: {
     ].filter((id): id is string => typeof id === "string" && id.length > 0),
   );
   const memory = normalizeSemanticMemory(parsed, now(), knownIds);
-  return { memory, rendered: renderSemanticMemory(memory) };
+  return { memory, rendered: renderSemanticMemory(memory), ...(schemaIssue ? { schemaIssue } : {}) };
 };
 
 export const semanticFailureCode = (error: unknown): SemanticFailureCode =>

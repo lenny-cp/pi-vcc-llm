@@ -21,6 +21,8 @@ export interface PiVccCompactionDetails {
     status: "success" | "empty" | "failed";
     model?: string;
     failureCode?: string;
+    /** First schema violation of the model answer ("path: rule"), also when it was repaired. */
+    schemaIssue?: string;
     durationMs: number;
   };
 }

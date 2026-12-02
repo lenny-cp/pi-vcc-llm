@@ -1,5 +1,5 @@
 import { Type, type Static } from "typebox";
-import { Check } from "typebox/value";
+import { Check, Errors } from "typebox/value";
 
 const Id = Type.String({ minLength: 1, maxLength: 80 });
 const Text = Type.String({ minLength: 1, maxLength: 240 });
@@ -79,6 +79,54 @@ export type SemanticMemory = Static<typeof SemanticMemorySchema>;
 
 export const parseSemanticMemory = (value: unknown): SemanticMemory | null =>
   Check(SemanticMemorySchema, value) ? value : null;
+
+/** First schema violation as "path: rule". Carries no model text, so it is safe to persist. */
+export const firstSchemaIssue = (value: unknown): string | undefined => {
+  const [error] = Errors(SemanticMemorySchema, value);
+  return error ? `${error.instancePath || "/"}: ${error.message}` : undefined;
+};
+
+const fitToSchema = (schema: any, value: unknown): unknown => {
+  if (schema.type === "string" && typeof value === "string" && value.length > (schema.maxLength ?? Infinity)) {
+    return `${value.slice(0, schema.maxLength - 1)}…`;
+  }
+  if (schema.type === "array" && Array.isArray(value)) {
+    return value
+      .map((item) => fitToSchema(schema.items, item))
+      .filter((item) => Check(schema.items, item))
+      .slice(0, schema.maxItems);
+  }
+  if (schema.type === "object" && value && typeof value === "object" && !Array.isArray(value)) {
+    const source = value as Record<string, unknown>;
+    return Object.fromEntries(Object.entries(schema.properties as Record<string, unknown>)
+      .filter(([key]) => source[key] != null)
+      .map(([key, property]) => [key, fitToSchema(property, source[key])]));
+  }
+  return value;
+};
+
+const CATEGORY_KEYS = Object.entries(SemanticMemorySchema.properties)
+  .filter(([, schema]) => (schema as { type?: string }).type === "array")
+  .map(([key]) => key);
+
+/**
+ * Fits a model answer to the schema without inventing content. Engines without a
+ * grammar decoder (PolyStrata only checks for "one JSON object") return over-long
+ * text, extra items or a stray field, and one bad item must not discard the whole
+ * memory: over-long text is cut, unknown fields go, items that still fail are
+ * dropped, missing categories become empty. TypeBox's own Repair would replace
+ * invalid fields with generated values instead.
+ */
+export const repairSemanticMemory = (value: unknown, updatedAt: string): unknown => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  const fitted = fitToSchema(SemanticMemorySchema, value) as Record<string, unknown>;
+  for (const key of CATEGORY_KEYS) fitted[key] ??= [];
+  if (
+    fitted.currentState !== undefined &&
+    !Check(SemanticMemorySchema.properties.currentState, fitted.currentState)
+  ) delete fitted.currentState;
+  return { ...fitted, schemaVersion: 1, updatedAt };
+};
 
 export const emptySemanticMemory = (updatedAt = new Date().toISOString()): SemanticMemory => ({
   schemaVersion: 1,
