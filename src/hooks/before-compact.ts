@@ -17,6 +17,7 @@ import type { PiVccCompactionDetails } from "../details";
 import {
   SEMANTIC_MEMORY_CUSTOM_TYPE,
   SemanticCompactionError,
+  renderPreviousSemanticMemory,
   runSemanticCompaction,
   semanticFailureCode,
   stripSemanticSummary,
@@ -206,6 +207,9 @@ function estimateMessageTokens(message: { content: unknown }): number {
   return Math.ceil(chars / 4);
 }
 
+const sumTokens = (list: EntryWithMessage[]): number =>
+  list.reduce((sum, e) => sum + estimateMessageTokens(e.message), 0);
+
 /** Find a completed tool-cycle boundary within `suffix` such that the kept
  * tail (suffix[boundary+1 .. end]) fits within `budgetTokens`, keeping as
  * much recent context as possible. Returns the index of the first message to
@@ -263,8 +267,18 @@ const findSuffixSplitPoint = (
   return -1;
 };
 
-export function buildOwnCut(branchEntries: any[], options?: { maxKeptTokens?: number }): OwnCutResult {
+export function buildOwnCut(
+  branchEntries: any[],
+  options?: { maxKeptTokens?: number; targetKeptTokens?: number },
+): OwnCutResult {
   const maxKeptTokens = options?.maxKeptTokens ?? 0;
+  // Preferred kept-tail size (pi's per-model keepRecentTokens). The window-based
+  // maxKeptTokens sits just under the compaction threshold, so a turn that merely
+  // fits it leaves the compaction almost nothing to free.
+  const requestedTarget = options?.targetKeptTokens ?? 0;
+  const targetKeptTokens = maxKeptTokens > 0 && requestedTarget > 0
+    ? Math.min(requestedTarget, maxKeptTokens)
+    : maxKeptTokens;
   // Find the last compaction entry and its firstKeptEntryId
   let lastCompactionIdx = -1;
   let lastKeptId: string | undefined;
@@ -367,10 +381,14 @@ export function buildOwnCut(branchEntries: any[], options?: { maxKeptTokens?: nu
   // pi-vcc compiles summaries statically (no LLM call that could overflow).
   if (cutIdx > 0 && maxKeptTokens > 0) {
     const suffix = liveMessages.slice(cutIdx);
-    let suffixTokens = 0;
-    for (const e of suffix) suffixTokens += estimateMessageTokens(e.message);
-    if (suffixTokens > maxKeptTokens) {
-      const splitIdx = findSuffixSplitPoint(suffix, maxKeptTokens);
+    const suffixTokens = sumTokens(suffix);
+    if (suffixTokens > targetKeptTokens) {
+      // Split at the target; with no boundary under it, a turn that still fits
+      // the hard cap is kept whole, and only a turn above the cap splits harder.
+      let splitIdx = findSuffixSplitPoint(suffix, targetKeptTokens);
+      if (splitIdx < 0 && suffixTokens > maxKeptTokens) {
+        splitIdx = findSuffixSplitPoint(suffix, maxKeptTokens);
+      }
       if (splitIdx >= 0) {
         const globalIdx = cutIdx + splitIdx;
         return {
@@ -380,16 +398,31 @@ export function buildOwnCut(branchEntries: any[], options?: { maxKeptTokens?: nu
           compactAll: false,
         };
       }
-      return {
-        ok: true,
-        messages: liveMessages.map((e) => e.message),
-        firstKeptEntryId: "",
-        compactAll: true,
-      };
+      if (suffixTokens > maxKeptTokens) {
+        return {
+          ok: true,
+          messages: liveMessages.map((e) => e.message),
+          firstKeptEntryId: "",
+          compactAll: true,
+        };
+      }
     }
   }
 
   if (cutIdx <= 0) {
+    // One long agentic turn: summarize down to the kept-token target when the
+    // live window exceeds it, before the count-based midpoint fallback.
+    if (targetKeptTokens > 0 && sumTokens(liveMessages) > targetKeptTokens) {
+      const splitIdx = findSuffixSplitPoint(liveMessages, targetKeptTokens);
+      if (splitIdx > 0) {
+        return {
+          ok: true,
+          messages: liveMessages.slice(0, splitIdx).map((e) => e.message),
+          firstKeptEntryId: liveMessages[splitIdx].entry.id,
+          compactAll: false,
+        };
+      }
+    }
     // Single user prompt (or no user at all) with a long agentic chain.
     // Instead of compact-all (which destroys the tail), find a completed
     // tool-call cycle boundary in the first half and cut there. This
@@ -551,7 +584,10 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
     const maxKeptTokens = contextWindow > 0
       ? Math.max(2048, contextWindow - outputReserve - overhead)
       : keepRecentTokens;
-    const ownCut = buildOwnCut(branchEntries as any[], { maxKeptTokens });
+    const ownCut = buildOwnCut(branchEntries as any[], {
+      maxKeptTokens,
+      targetKeptTokens: keepRecentTokens,
+    });
     if (!ownCut.ok) {
       const lastComp = [...branchEntries].reverse().find((e: any) => e.type === "compaction");
       const lastCompIdx = lastComp ? (branchEntries as any[]).indexOf(lastComp) : -1;
@@ -735,10 +771,15 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
         entryIdByMessage.set(entry.message, entry.id);
       }
     }
-    const semanticSources = agentMessages.map((message: any) => ({
-      entryId: entryIdByMessage.get(message),
-      message,
-    }));
+    // The kept tail is part of the current state: without it the memory's next
+    // action can contradict the messages that follow the summary.
+    const semanticSources = [
+      ...agentMessages.map((message: any) => ({
+        entryId: entryIdByMessage.get(message),
+        message,
+      })),
+      ...keptEntries.map((entry: any) => ({ entryId: entry.id, message: entry.message })),
+    ];
 
     const semanticStartedAt = Date.now();
     const semanticModel = (ctx as any)?.model?.id ?? settings.semanticCompaction.model;
@@ -785,15 +826,17 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
       };
     }).catch((error: unknown) => {
       const failureCode = semanticFailureCode(error);
+      const previous = renderPreviousSemanticMemory(branchEntries as any[]);
       try {
         ctx?.ui?.notify?.(
-          `pi-vcc: semantic compaction failed (${failureCode}); using VCC-only output`,
+          `pi-vcc: semantic compaction failed (${failureCode}); ${previous ? "keeping previous semantic memory" : "using VCC-only output"}`,
           "warning",
         );
       } catch {}
       return {
         compaction: {
           ...baseResult.compaction,
+          ...(previous ? { summary: `${previous}\n\n---\n\n${summary}` } : {}),
           details: {
             ...details,
             semanticCompaction: {

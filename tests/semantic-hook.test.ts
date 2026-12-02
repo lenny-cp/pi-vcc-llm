@@ -147,7 +147,8 @@ describe("semantic compaction hook integration", () => {
     expect(requestBody.response_format.json_schema.strict).toBe(true);
     expect(requestBody.chat_template_kwargs).toEqual({ enable_thinking: false });
     expect(requestBody.messages[1].content).toContain("Use approach B. That is the decision.");
-    expect(requestBody.messages[1].content).not.toContain("Continue.");
+    // The kept tail (u3) informs the current state too.
+    expect(requestBody.messages[1].content).toContain("Continue.");
     expect(result.compaction.summary).toContain(SEMANTIC_SUMMARY_MARKER);
     expect(result.compaction.summary.startsWith(SEMANTIC_SUMMARY_MARKER)).toBe(true);
     expect(result.compaction.summary).toContain("[active] Decision: Use approach B");
@@ -180,6 +181,26 @@ describe("semantic compaction hook integration", () => {
       failureCode: "invalid-json",
       model: "active-test-model",
     });
+  });
+
+  test("failed pass keeps the last persisted memory, marked as stale", async () => {
+    writeConfig({ enabled: true });
+    globalThis.fetch = (async () => new Response(JSON.stringify({
+      choices: [{ message: { content: "SECRET invalid markdown" } }],
+    }), { status: 200 })) as typeof fetch;
+    const mock = createMock();
+    const branch = [
+      ...messages(),
+      { id: "semantic-1", type: "custom", customType: SEMANTIC_MEMORY_CUSTOM_TYPE, data: semanticResponse },
+    ];
+    const result = await mock.invoke(event(branch));
+    expect(result.compaction.summary.startsWith(SEMANTIC_SUMMARY_MARKER)).toBe(true);
+    expect(result.compaction.summary).toContain("may be outdated");
+    expect(result.compaction.summary).toContain("[active] Decision: Use approach B");
+    expect(result.compaction.summary).not.toContain("SECRET");
+    expect(mock.appended).toHaveLength(0);
+    expect(mock.notifications[0].message).toContain("(invalid-json); keeping previous semantic memory");
+    expect(result.compaction.details.semanticCompaction).toMatchObject({ status: "failed" });
   });
 
   test("persistence failure discards the semantic suffix and fails open", async () => {

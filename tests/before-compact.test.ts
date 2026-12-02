@@ -333,6 +333,69 @@ describe("buildOwnCut oversized-turn guard (maxKeptTokens)", () => {
     expect(r.messages).toHaveLength(2); // u1, a1
   });
 
+  // ~5k tokens each: a turn of three fits the 40k hard cap but not a 8k target.
+  const mid = "y".repeat(20_000);
+
+  test("turn under the hard cap but over the target splits at the target", () => {
+    const entries: any[] = [
+      msg("u1", "user", "do task"),
+      msg("a1", "assistant", "ok"),
+      msg("u2", "user", "read three files"),
+      toolCall("a2", "tc1"),
+      toolResult("t1", "tc1", mid),
+      toolCall("a3", "tc2"),
+      toolResult("t2", "tc2", mid),
+      toolCall("a4", "tc3"),
+      toolResult("t3", "tc3", mid),
+      msg("a5", "assistant", "done"),
+    ];
+    const r = buildOwnCut(entries, { maxKeptTokens: 40_000, targetKeptTokens: 8_000 });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.compactAll).toBe(false);
+    expect(r.firstKeptEntryId).toBe("a4"); // only the last ~5k cycle + a5 kept
+  });
+
+  test("turn with no boundary under the target but under the hard cap is kept whole", () => {
+    const entries: any[] = [
+      msg("u1", "user", "do task"),
+      msg("a1", "assistant", "ok"),
+      msg("u2", "user", "read one file"),
+      toolCall("a2", "tc1"),
+      toolResult("t1", "tc1", mid + mid),
+    ];
+    const r = buildOwnCut(entries, { maxKeptTokens: 40_000, targetKeptTokens: 8_000 });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.compactAll).toBe(false);
+    expect(r.firstKeptEntryId).toBe("u2");
+  });
+
+  test("single long agentic turn is summarized down to the target", () => {
+    const entries: any[] = [
+      msg("u1", "user", "implement the plan"),
+      toolCall("a1", "tc1"),
+      toolResult("t1", "tc1", mid),
+      toolCall("a2", "tc2"),
+      toolResult("t2", "tc2", mid),
+      toolCall("a3", "tc3"),
+      toolResult("t3", "tc3", "small"),
+      toolCall("a4", "tc4"),
+      toolResult("t4", "tc4", "small"),
+      toolCall("a5", "tc5"),
+      toolResult("t5", "tc5", "small"),
+      toolCall("a6", "tc6"),
+      toolResult("t6", "tc6", mid),
+    ];
+    const r = buildOwnCut(entries, { maxKeptTokens: 40_000, targetKeptTokens: 8_000 });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.compactAll).toBe(false);
+    // a3..t6 ≈ 5k fits the target, a2.. ≈ 10k does not; the count midpoint
+    // alone would have kept from a4.
+    expect(r.firstKeptEntryId).toBe("a3");
+  });
+
   test("without maxKeptTokens option, oversized turn is kept whole (backward compat)", () => {
     const entries: any[] = [
       msg("u1", "user", "do task"),

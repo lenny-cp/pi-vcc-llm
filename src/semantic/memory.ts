@@ -151,7 +151,7 @@ const loadSemanticMemory = (branchEntries: unknown[]): SemanticMemory | null => 
 const section = (heading: string, lines: string[]): string =>
   lines.length ? `## ${heading}\n${lines.join("\n")}` : "";
 
-const renderSemanticMemory = (memory: SemanticMemory): string => {
+const renderSemanticMemory = (memory: SemanticMemory, stale = false): string => {
   const operationalState = memory.currentState
     ? [
         `- Current state: ${memory.currentState.summary}`,
@@ -179,7 +179,16 @@ const renderSemanticMemory = (memory: SemanticMemory): string => {
     section("User Preferences", memory.preferences.map((item) => `- ${item.text}`)),
   ].filter(Boolean);
   if (!sections.length) return "";
-  return `${SEMANTIC_SUMMARY_MARKER}\n# OPERATIONAL STATE\n\n${sections.join("\n\n")}`;
+  const heading = stale
+    ? "# OPERATIONAL STATE (from an earlier compaction; may be outdated)"
+    : "# OPERATIONAL STATE";
+  return `${SEMANTIC_SUMMARY_MARKER}\n${heading}\n\n${sections.join("\n\n")}`;
+};
+
+/** Last persisted memory, marked stale, for a compaction whose own pass failed. */
+export const renderPreviousSemanticMemory = (branchEntries: unknown[]): string => {
+  const previous = loadSemanticMemory(branchEntries);
+  return previous ? renderSemanticMemory(withoutClosedItems(previous), true) : "";
 };
 
 export const stripSemanticSummary = (summary: string | undefined): string | undefined => {
