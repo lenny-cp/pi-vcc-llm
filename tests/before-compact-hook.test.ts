@@ -350,3 +350,33 @@ describe("registerBeforeCompactHook: compact-all path", () => {
     expect(result.compaction.details.keptTokensEst).toBe(101); // (400 + 4) / 4
   });
 });
+
+
+describe("advisory budget report", () => {
+  afterEach(() => {
+    if (existsSync(CONFIG_PATH)) unlinkSync(CONFIG_PATH);
+  });
+  test("persists advisory values without applying a new cut policy", () => {
+    setConfig({ overrideDefaultCompaction: true, globalThreshold: { reserveTokens: 8192 } });
+    const { pi, emit } = createMockPi();
+    registerBeforeCompactHook(pi);
+    const entries = [
+      msg("m1", "user", "first task"),
+      msg("m2", "assistant", "first response"),
+      msg("m3", "user", "next task"),
+      msg("m4", "assistant", "next response"),
+    ];
+    const event = makeEvent(entries, PI_VCC_COMPACT_INSTRUCTION);
+    (event.preparation as any).settings = { keepRecentTokens: 12288 };
+    const result = emit("session_before_compact", event, {
+      model: { id: "qwen4", provider: "local-inference-manager", contextWindow: 65536, maxTokens: 24576 },
+    });
+    expect(result.compaction.firstKeptEntryId).toBe("m3");
+    expect(result.compaction.details.budgetPlan).toMatchObject({
+      schemaVersion: 1, mode: "advisory",
+      recommendedTriggerTokens: 36864, recommendedReserveTokens: 28672,
+      recommendedKeepRecentTokens: 12288,
+      issues: ["threshold-reserve-below-output-and-margin"],
+    });
+  });
+});

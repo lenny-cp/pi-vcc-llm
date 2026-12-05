@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { resolveConfiguredThreshold } from "./context-budget";
 
 const settingsPath = (): string =>
   process.env.PI_VCC_CONFIG_PATH ?? join(getAgentDir(), "pi-vcc-config.json");
@@ -286,40 +287,24 @@ export function resolveReserveTokens(
   threshold: ModelThreshold,
   contextWindow: number,
 ): number | undefined {
-  if (threshold.reserveTokens != null) return threshold.reserveTokens;
-  if (threshold.compactPercent != null && contextWindow > 0) {
-    const pct = threshold.compactPercent;
-    if (pct < 1 || pct > 99) return undefined;
-    return Math.round(contextWindow * (1 - pct / 100));
+  if (threshold.reserveTokens != null) {
+    // Keep the legacy ability to read an absolute reserve without a known window.
+    const value = threshold.reserveTokens;
+    return Number.isSafeInteger(value) && value > 0 ? value : undefined;
   }
-  return undefined;
+  if (threshold.compactPercent == null) return undefined;
+  return resolveConfiguredThreshold({ compactPercent: threshold.compactPercent }, contextWindow).reserveTokens ?? undefined;
 }
 
 /**
- * Resolve the context token count where compaction should trigger.
- *
- * Precedence: reserveTokens > compactAtTokens > compactPercent.
- * Returns undefined when the threshold cannot produce a usable trigger.
+ * Resolve the configured proactive trigger. Invalid thresholds never trigger
+ * a compaction; an invalid higher-priority field is not silently overridden.
  */
 export function resolveTriggerTokens(
   threshold: ModelThreshold,
   contextWindow: number,
 ): number | undefined {
-  if (contextWindow <= 0) return undefined;
-
-  if (threshold.reserveTokens != null) {
-    return contextWindow - threshold.reserveTokens;
-  }
-
-  if (threshold.compactAtTokens != null) {
-    const tokens = threshold.compactAtTokens;
-    if (!Number.isFinite(tokens) || tokens < 1) return undefined;
-    return Math.round(tokens);
-  }
-
-  const reserve = resolveReserveTokens(threshold, contextWindow);
-  if (reserve == null) return undefined;
-  return contextWindow - reserve;
+  return resolveConfiguredThreshold(threshold, contextWindow).triggerTokens ?? undefined;
 }
 
 const readJson = (path: string): Record<string, unknown> | null => {

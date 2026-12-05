@@ -10,7 +10,8 @@ import {
   isCodexContextOverflowPending,
   isCodexOutputLimitError,
 } from "../core/codex-output-limit";
-import { loadSettings, resolveSemanticEndpoint, type PiVccSettings } from "../core/settings";
+import { loadSettings, getModelThreshold, resolveSemanticEndpoint, type PiVccSettings } from "../core/settings";
+import { resolveContextBudget } from "../core/context-budget";
 import { triggerInvisibleContinue } from "../core/invisible-continue";
 import { isProactiveTriggerActive } from "./proactive-threshold";
 import { countPiVccCompactionsFromSession, ordinalSuffix } from "../core/compaction-count";
@@ -624,6 +625,18 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
     const maxKeptTokens = contextWindow > 0
       ? Math.max(2048, contextWindow - outputReserve - overhead)
       : keepRecentTokens;
+    // Advisory comparison against the current cut policy. Neither the 4K
+    // candidate margin nor the recommendation is applied to runtime settings.
+    const budgetPlan = resolveContextBudget({
+      contextWindow: ctx?.model?.contextWindow,
+      maxOutputTokens: ctx?.model?.maxTokens,
+      threshold: getModelThreshold(settings, ctx?.model),
+      requestedKeepRecentTokens: keepRecentTokens,
+      overheadTokensEstimate: contextWindow > 0 ? overhead : undefined,
+      safetyMarginTokens: 4096,
+      semanticMaxOutputTokens: settings.semanticCompaction.enabled
+        ? settings.semanticCompaction.maxOutputTokens : undefined,
+    });
     const ownCut = buildOwnCut(branchEntries as any[], {
       maxKeptTokens,
       targetKeptTokens: keepRecentTokens,
@@ -754,6 +767,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
     const details: PiVccCompactionDetails = {
       compactor: "pi-vcc",
       version: 1,
+      budgetPlan,
       sections,
       sourceMessageCount: agentMessages.length,
       previousSummaryUsed: Boolean(preparation.previousSummary),

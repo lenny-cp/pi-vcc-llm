@@ -1,3 +1,5 @@
+import type { ContextBudgetPlan } from "./core/context-budget";
+
 export interface PiVccCompactionDetails {
   compactor: "pi-vcc";
   version: number;
@@ -6,8 +8,10 @@ export interface PiVccCompactionDetails {
   previousSummaryUsed: boolean;
   /** Entry IDs [firstSummarizedId, lastSummarizedId] that this compaction summarized */
   messageRange?: [string, string];
-  /** Summarized-to-summary token ratio (rounded) */
+  /** @deprecated Legacy tokensBefore/sourceMessageCount; NOT a compression ratio. */
   compressionRatio?: number;
+  /** Advisory budget calculation, not the actual cut policy or physical cache measurement. */
+  budgetPlan?: ContextBudgetPlan;
   /** ISO-8601 timestamp of when this compaction ran */
   timestamp?: string;
   /** Token count before compaction */
