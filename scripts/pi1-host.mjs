@@ -389,6 +389,10 @@ export default function () {
     ]);
     await session.prompt('Prepare synthetic threshold fixture.');
     await session.prompt('Continue synthetic threshold fixture.');
+    // The preceding hybrid/deterministic fixtures also emit session_compact.
+    // Wait out the real cooldown before arming this independent threshold
+    // scenario; do not mock the clock or weaken the event-count assertion.
+    await new Promise(ok => setTimeout(ok, 3100));
     const beforeProactiveCount = session.sessionManager.getBranch().filter(e => e.type === 'compaction').length;
     const beforeProactiveEvents = events.filter(e => e.type === 'session_compact').length;
     writeFileSync(vccConfigPath, JSON.stringify({
