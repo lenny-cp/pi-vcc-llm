@@ -46,7 +46,7 @@ candidate retention cap 23757; requested target 12288. A configured reserve of
 - [x] Pure resolver and strict numeric threshold validation.
 - [x] Synthetic profiles, boundary, invalid-input and invariants tests.
 - [x] Advisory compaction.details projection without changing the cut policy.
-- [ ] Both frozen SDK CI suites.
+- [x] Both frozen SDK CI suites: run 47541376749 passed 467 Bun tests and 27 Vitest tests per version plus real SDK host lifecycle.
 - [ ] Validate Pi core effective threshold, ownership and cancellation on the
   actual host (including core auto enabled and competing thresholds).
 - [ ] V3.2 explicit policy activation, zero/oversized-tail behavior, known

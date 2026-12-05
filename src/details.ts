@@ -1,4 +1,5 @@
 import type { ContextBudgetPlan } from "./core/context-budget";
+import type { CompactionReportV1 } from "./core/compaction-report";
 
 export interface PiVccCompactionDetails {
   compactor: "pi-vcc";
@@ -12,6 +13,8 @@ export interface PiVccCompactionDetails {
   compressionRatio?: number;
   /** Advisory budget calculation, not the actual cut policy or physical cache measurement. */
   budgetPlan?: ContextBudgetPlan;
+  /** Content-free prepared outcome. The containing session entry proves persistence. */
+  report?: CompactionReportV1;
   /** ISO-8601 timestamp of when this compaction ran */
   timestamp?: string;
   /** Token count before compaction */

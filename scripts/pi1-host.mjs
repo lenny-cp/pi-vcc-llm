@@ -334,6 +334,10 @@ export default function () {
       const hybridBranch = session.sessionManager.getBranch();
       const hybridCheckpoint = hybridBranch.findLast(e => e.type === 'compaction');
       assert.equal(hybridCheckpoint?.details?.semanticCompaction?.status, 'success');
+      assert.equal(hybridCheckpoint?.details?.report?.schemaVersion, 1);
+      assert.equal(hybridCheckpoint?.details?.report?.stage, 'prepared');
+      assert.equal(hybridCheckpoint?.details?.report?.semantic?.memory, 'fresh');
+      assert.equal(hybridCheckpoint?.details?.report?.tokensAfter, null);
       const stored = hybridBranch.findLast(e => e.type === 'custom' && e.customType === semanticType);
       assert(stored, 'semantic state is persisted on the active session lineage');
       assert.equal(stored.data.decisions[0].id, 'decision-a');
@@ -354,6 +358,8 @@ export default function () {
       const failedCheckpoint = failedBranch.findLast(e => e.type === 'compaction');
       assert.equal(failedCheckpoint?.details?.semanticCompaction?.status, 'failed');
       assert.equal(failedCheckpoint?.details?.semanticCompaction?.failureCode, 'truncated');
+      assert.equal(failedCheckpoint?.details?.report?.semantic?.memory, 'stale');
+      assert.equal(failedCheckpoint?.details?.report?.semantic?.httpRequests, null);
       assert(failedHybrid.summary.includes('Use synthetic decision A'), 'previous semantic state survives failure');
       assert(failedHybrid.summary.includes('may be outdated'), 'retained state is marked stale');
       assert.equal(failedBranch.filter(e => e.type === 'custom' && e.customType === semanticType).length, 1,
@@ -413,6 +419,10 @@ export default function () {
     assert.equal(session.sessionManager.getBranch().filter(e => e.type === 'compaction').length, beforeProactiveCount + 1);
     assert.equal(session.sessionManager.getBranch().findLast(e => e.type === 'compaction')?.details?.compactor, 'pi-vcc');
     assert.equal(faux.state.callCount, beforeProactiveCalls + 1, 'no extra native inference during proactive compaction');
+    const proactiveReport = session.sessionManager.getBranch().findLast(e => e.type === 'compaction')?.details?.report;
+    assert.equal(proactiveReport?.triggerHint, 'vcc-request-pending');
+    assert.equal(proactiveReport?.semantic?.status, 'disabled');
+    assert.equal(proactiveReport?.semantic?.httpRequests, 0);
     writeFileSync(vccConfigPath, JSON.stringify({ overrideDefaultCompaction: true, debug: false, semanticCompaction: { enabled: false } }));
     console.log(JSON.stringify({ proactiveLifecycle: 'pass', pi: sdk.VERSION, compactions: 1 }));
 

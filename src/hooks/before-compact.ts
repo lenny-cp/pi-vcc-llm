@@ -12,6 +12,7 @@ import {
 } from "../core/codex-output-limit";
 import { loadSettings, getModelThreshold, resolveSemanticEndpoint, type PiVccSettings } from "../core/settings";
 import { resolveContextBudget } from "../core/context-budget";
+import { buildCompactionReport, type TriggerHint } from "../core/compaction-report";
 import { triggerInvisibleContinue } from "../core/invisible-continue";
 import { isProactiveTriggerActive } from "./proactive-threshold";
 import { countPiVccCompactionsFromSession, ordinalSuffix } from "../core/compaction-count";
@@ -794,16 +795,47 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
     // discarded by the runner's short-circuit.
     (event as any)._piVccOverriding = true;
 
-    const baseResult = {
+    // Snapshot the actual legacy cut inputs and stats before the async pass.
+    // The pending VCC flag is a hint, not proof of Pi's native trigger reason.
+    const triggerHint: TriggerHint = isPiVcc ? "explicit-vcc"
+      : isCodexOutputLimitCompaction ? "codex-output-limit"
+      : isCodexContextOverflowCompaction ? "codex-context-overflow"
+      : lastCompactWasProactive ? "vcc-request-pending" : "unspecified";
+    const reportInputs = {
+      triggerHint,
+      contextWindow: budgetPlan.contextWindow,
+      maxOutputTokens: budgetPlan.maxOutputTokens,
+      tokensBefore: preparation.tokensBefore,
+      sourceMessageCount: agentMessages.length,
+      retainedMessageCount: lastStats.kept,
+      retainedTokensEstimate: lastStats.keptTokensEst,
+      maxKeptTokens,
+      requestedKeepRecentTokens: keepRecentTokens,
+      compactAll: ownCut.compactAll,
+    };
+    const finish = (
+      finalSummary: string,
+      semanticCompaction?: PiVccCompactionDetails["semanticCompaction"],
+      staleMemory = false,
+    ) => ({
       compaction: {
-        summary,
-        details,
+        summary: finalSummary,
+        details: {
+          ...details,
+          ...(semanticCompaction ? { semanticCompaction } : {}),
+          report: buildCompactionReport({
+            ...reportInputs,
+            summaryChars: finalSummary.length,
+            semantic: semanticCompaction,
+            staleMemory,
+          }),
+        },
         tokensBefore: preparation.tokensBefore,
         firstKeptEntryId,
       },
-    };
+    });
 
-    if (!settings.semanticCompaction.enabled) return baseResult;
+    if (!settings.semanticCompaction.enabled) return finish(summary);
 
     const entryIdByMessage = new Map<unknown, string>();
     for (const entry of branchEntries as any[]) {
@@ -846,27 +878,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
         ...(schemaIssue ? { schemaIssue } : {}),
         durationMs: Date.now() - semanticStartedAt,
       };
-      if (!rendered) {
-        return {
-          compaction: {
-            ...baseResult.compaction,
-            details: {
-              ...details,
-              semanticCompaction,
-            },
-          },
-        };
-      }
-      return {
-        compaction: {
-          ...baseResult.compaction,
-          summary: `${rendered}\n\n---\n\n${summary}`,
-          details: {
-            ...details,
-            semanticCompaction,
-          },
-        },
-      };
+      return finish(rendered ? `${rendered}\n\n---\n\n${summary}` : summary, semanticCompaction);
     }).catch((error: unknown) => {
       const failureCode = semanticFailureCode(error);
       const previous = renderPreviousSemanticMemory(branchEntries as any[]);
@@ -876,24 +888,15 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
           "warning",
         );
       } catch {}
-      return {
-        compaction: {
-          ...baseResult.compaction,
-          ...(previous ? { summary: `${previous}\n\n---\n\n${summary}` } : {}),
-          details: {
-            ...details,
-            semanticCompaction: {
-              status: "failed" as const,
-              model: semanticModel,
-              failureCode,
-              ...(error instanceof SemanticCompactionError && error.schemaIssue
-                ? { schemaIssue: error.schemaIssue }
-                : {}),
-              durationMs: Date.now() - semanticStartedAt,
-            },
-          },
-        },
-      };
+      return finish(previous ? `${previous}\n\n---\n\n${summary}` : summary, {
+        status: "failed",
+        model: semanticModel,
+        failureCode,
+        ...(error instanceof SemanticCompactionError && error.schemaIssue
+          ? { schemaIssue: error.schemaIssue }
+          : {}),
+        durationMs: Date.now() - semanticStartedAt,
+      }, Boolean(previous));
     });
   });
 

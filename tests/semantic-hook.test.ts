@@ -142,6 +142,12 @@ describe("semantic compaction hook integration", () => {
     expect(result.compaction.summary).not.toContain(SEMANTIC_SUMMARY_MARKER);
     expect(requests).toBe(0);
     expect(mock.appended).toHaveLength(0);
+    expect(result.compaction.details.report).toMatchObject({
+      schemaVersion: 1, stage: "prepared", mode: "deterministic",
+      triggerHint: "explicit-vcc", tokensBefore: 1000, tokensAfter: null,
+      summaryChars: result.compaction.summary.length,
+      semantic: { status: "disabled", memory: "none", httpRequests: 0 },
+    });
   });
 
   test("invalid managed route performs no HTTP request and preserves deterministic summary", async () => {
@@ -182,6 +188,9 @@ describe("semantic compaction hook integration", () => {
     expect(result.compaction.summary).toContain("may be outdated");
     expect(result.compaction.summary).toContain("[active] Decision: Use approach B");
     expect(result.compaction.details.semanticCompaction.failureCode).toBe("endpoint-policy");
+    expect(result.compaction.details.report.semantic).toMatchObject({
+      status: "failed", failureCode: "endpoint-policy", memory: "stale", httpRequests: 0,
+    });
   });
 
   test("appends validated B-active memory and deterministic Markdown", async () => {
@@ -208,6 +217,11 @@ describe("semantic compaction hook integration", () => {
     expect(mock.appended).toHaveLength(1);
     expect(mock.appended[0].customType).toBe(SEMANTIC_MEMORY_CUSTOM_TYPE);
     expect((mock.appended[0].data as any).decisions[0].status).toBe("active");
+    expect(result.compaction.details.report).toMatchObject({
+      mode: "hybrid", summaryChars: result.compaction.summary.length, tokensAfter: null,
+      semantic: { status: "success", memory: "fresh", httpRequests: null, schemaRepair: false },
+    });
+    expect(JSON.stringify(result.compaction.details.report)).not.toContain("Use approach B");
     expect(result.compaction.details.semanticCompaction).toMatchObject({
       status: "success",
       model: "active-test-model",
