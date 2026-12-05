@@ -2,7 +2,7 @@ import { describe, test, expect, beforeEach, afterEach, beforeAll, afterAll } fr
 import { existsSync, mkdirSync, unlinkSync, writeFileSync, mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { registerProactiveThresholdHook, resetProactiveState } from "../src/hooks/proactive-threshold";
+import { registerProactiveThresholdHook, resetProactiveState, isProactiveTriggerActive } from "../src/hooks/proactive-threshold";
 
 let tmpDir: string;
 let CONFIG_PATH: string;
@@ -56,8 +56,8 @@ function createMockPi(
       },
     },
     getContextUsage: () => usage ?? { tokens: null, contextWindow: 0, percent: null },
-    compact: () => {
-      captured.push({ method: "compact", args: [] });
+    compact: (...args: any[]) => {
+      captured.push({ method: "compact", args });
     },
   };
 
@@ -446,6 +446,7 @@ describe("proactiveThreshold: cooldown", () => {
     // session_compact sets cooldown
     mock.emit("session_compact", { type: "session_compact", compactionEntry: {} });
 
+    mock.captured[0].args[0].onComplete();
     // Wait for cooldown to expire (3s + buffer)
     await new Promise(r => setTimeout(r, 3200));
 
@@ -726,5 +727,87 @@ describe("proactiveThreshold: Codex recovery errors", () => {
     // pi-core's _checkCompaction bails on `enabled: false`; pi-vcc must drive.
     expect(mock.captured).toHaveLength(1);
     expect(mock.notifyCalls[0].msg).toContain("context window");
+  });
+});
+
+
+describe("proactive request lifecycle", () => {
+  afterEach(() => {
+    resetProactiveState();
+    if (existsSync(CONFIG_PATH)) unlinkSync(CONFIG_PATH);
+  });
+
+  function setup() {
+    setConfig({ overrideDefaultCompaction: true, globalThreshold: { compactAtTokens: 1000 } });
+    const mock = createMockPi(
+      { id: "local", provider: "local-inference-manager", contextWindow: 65536 },
+      { tokens: 2000, contextWindow: 65536, percent: 3 },
+    );
+    registerProactiveThresholdHook(mock.piApi);
+    return mock;
+  }
+
+  test("a long pending compaction outlives cooldown; error releases with cooldown", () => {
+    const realNow = Date.now;
+    let now = 100000;
+    Date.now = () => now;
+    try {
+      const mock = setup();
+      mock.emit("agent_end", { messages: [] });
+      expect(mock.captured).toHaveLength(1);
+      expect(isProactiveTriggerActive()).toBe(true);
+      now += 90000;
+      mock.emit("model_select");
+      expect(mock.captured).toHaveLength(1);
+      // A completion event alone could belong to Pi core, not our request.
+      mock.emit("session_compact");
+      now += 4000;
+      mock.emit("agent_end", { messages: [] });
+      expect(mock.captured).toHaveLength(1);
+      mock.captured[0].args[0].onError(new Error("synthetic cancellation"));
+      expect(isProactiveTriggerActive()).toBe(false);
+      mock.emit("agent_end", { messages: [] });
+      expect(mock.captured).toHaveLength(1);
+      now += 4000;
+      mock.emit("agent_end", { messages: [] });
+      expect(mock.captured).toHaveLength(2);
+      mock.captured[1].args[0].onComplete();
+      expect(isProactiveTriggerActive()).toBe(false);
+    } finally { Date.now = realNow; }
+  });
+
+  test("callbacks from an earlier session cannot release a new request", () => {
+    const mock = setup();
+    mock.emit("agent_end", { messages: [] });
+    const old = mock.captured[0].args[0];
+    mock.emit("session_shutdown");
+    expect(isProactiveTriggerActive()).toBe(false);
+    mock.emit("session_start");
+    mock.emit("agent_end", { messages: [] });
+    expect(mock.captured).toHaveLength(2);
+    old.onError(new Error("old callback"));
+    expect(isProactiveTriggerActive()).toBe(true);
+    mock.captured[1].args[0].onComplete();
+    expect(isProactiveTriggerActive()).toBe(false);
+  });
+
+  test("synchronous rejection and missing compact method leave no pending request", () => {
+    const mock = setup();
+    mock.ctx.compact = undefined;
+    mock.emit("agent_end", { messages: [] });
+    expect(isProactiveTriggerActive()).toBe(false);
+    mock.ctx.compact = () => { throw new Error("stale context"); };
+    expect(() => mock.emit("agent_end", { messages: [] })).not.toThrow();
+    expect(isProactiveTriggerActive()).toBe(false);
+  });
+
+  test("unknown or nonfinite usage is not a threshold crossing", () => {
+    const mock = setup();
+    for (const tokens of [null, undefined, NaN, Infinity, -1, "2000"]) {
+      mock.ctx.getContextUsage = () => ({ tokens });
+      mock.emit("agent_end", { messages: [] });
+    }
+    expect(mock.captured).toHaveLength(0);
+    expect(isProactiveTriggerActive()).toBe(false);
   });
 });

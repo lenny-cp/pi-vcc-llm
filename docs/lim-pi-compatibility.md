@@ -23,7 +23,7 @@ passed locked install, typecheck, unit/regression suites and offline Pi 1.5.0 ho
 - [x] Establish hybrid semantic-pass success, persistence, truncated response fallback, disabled mode on both real SDK host lifecycles with a synthetic HTTP server (run 47539225228).
 - [ ] Establish proactive threshold behavior on the actual Pi 1.8 host; mocked hooks alone do not prove this.
 - [x] Review and commit reproducible 1.8.0 root manifest/lock and retained 1.5.0 reference pair.
-- [ ] Confirm frozen dual-lock CI after adoption.
+- [x] Confirm frozen dual-lock CI after adoption: run 47539780832 passed both exact locked dependency sets.
 - [ ] Verify pinned offline package installation, real guest extension loader, actual LIM provider/model switching, timeout/fallback and no accidental router autoload on dev-work-v4.
 - [ ] Explicit approval before merge into len, updating the parent pi-extensions gitlink, or enabling semantic compaction.
 
@@ -44,3 +44,7 @@ This CI experiment is not a full compatibility certification. Development depend
 - bun.lock SHA256: 8ca9311c97d2899ad0bc0b3e6b87fe58e260140805a5e973c8d5caa16f372c5f; Git blob: e258bbb7414d341df276971e4322774002dc4c16
 
 The committed root blobs exactly match the verified artifact. The original 1.5.0 pair remains unchanged at compat/pi-1.5.0 and is selected only in the disposable CI checkout. No live dependency resolution, no second lock migration and no artifact-expiry dependency in future CI. The compatibility pair is excluded from npm packaging. When intentionally updating other development dependencies or scripts, review and refresh both dependency sets; do not silently treat an obsolete control as current.
+
+## V2.3 proactive request lifecycle (implementation, pending CI)
+
+The former 3-second cooldown was not a request lifetime: a slow compaction could be triggered again after it elapsed, and rejected requests had no callback-based cleanup. VCC now holds one request lease until its own Pi onComplete/onError callback or session reset, protects newer requests from stale callbacks, handles synchronous rejection and ignores missing/nonfinite/negative usage. session_compact still updates the cooldown but cannot release a different request. Manual/native compaction is never cancelled by this lease. Existing Codex recovery dispatch remains separate. Unit tests cover long pending operations, errors, old callbacks, unavailable compact method and invalid usage; the real host probe adds an actual proactive compaction using a faux provider with native auto-compaction disabled. This does not yet prove arbitration against concurrently enabled Pi-core auto-compaction or real-engine latency. Those remain explicit gates.

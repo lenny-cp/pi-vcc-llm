@@ -12,7 +12,7 @@ import { loadSettings, getModelThreshold, isPiCoreCompactionEnabled, resolveTrig
 type ProactiveContext = {
   model?: any;
   getContextUsage?: () => any;
-  compact?: (options?: any) => void;
+  compact?: (options?: { customInstructions?: string; onComplete?: () => void; onError?: (error: Error) => void }) => void;
   ui?: any;
   sessionManager?: { getCwd?: () => string };
 };
@@ -22,42 +22,61 @@ const formatTokens = (n: number): string => {
   return String(n);
 };
 
-// Cooldown after compaction to prevent double-trigger.
-// Set immediately when we call ctx.compact() AND on session_compact,
-// cleared after 3 seconds.
+// The cooldown is only a minimum interval, not a bound on the duration of a
+// compaction. Hold a separate request lease until Pi completes or rejects it.
 let lastCompactTime = 0;
 const COOLDOWN_MS = 3000;
-
-// Flag: when true, session_before_compact should NOT cancel even if
-// tokensBefore is below the per-model threshold. This is set when
-// our proactive trigger calls ctx.compact() and cleared when
-// session_compact fires. It prevents the threshold guard from
-// cancelling a compaction that we ourselves initiated.
-let proactiveTriggerActive = false;
+let sequence = 0;
+let pendingRequest: number | undefined;
 
 const setCooldown = () => { lastCompactTime = Date.now(); };
 const isCoolingDown = () => Date.now() - lastCompactTime < COOLDOWN_MS;
 
-/** Check if a proactive trigger is currently in flight. */
-export const isProactiveTriggerActive = () => proactiveTriggerActive;
+/** Check whether a proactive request has not yet settled. */
+export const isProactiveTriggerActive = () => pendingRequest !== undefined;
 
-/** Reset all proactive state (for testing / session start). */
+/** Reset state without reusing request IDs: delayed callbacks may still arrive. */
 export const resetProactiveState = () => {
   lastCompactTime = 0;
-  proactiveTriggerActive = false;
+  pendingRequest = undefined;
   clearCodexContextOverflowPending();
 };
 
-/**
- * Check if a configured threshold has been crossed and trigger compaction
- * if so. Safe to call from multiple event handlers — cooldown prevents
- * double-triggering.
- */
+const requestCompaction = (ctx: ProactiveContext, message: string, instruction?: string): void => {
+  if (pendingRequest !== undefined || isCoolingDown() || typeof ctx.compact !== "function") return;
+  const request = ++sequence;
+  pendingRequest = request;
+  setCooldown();
+
+  const settle = () => {
+    // An old callback after session reload must not release a newer request.
+    if (pendingRequest !== request) return;
+    pendingRequest = undefined;
+    setCooldown();
+    clearCodexContextOverflowPending();
+  };
+
+  try {
+    ctx.ui?.notify?.(message, "info");
+  } catch {}
+
+  try {
+    ctx.compact({
+      ...(instruction ? { customInstructions: instruction } : {}),
+      onComplete: settle,
+      onError: settle,
+    });
+  } catch {
+    // Some hosts reject synchronously (e.g. a stale extension context).
+    // Do not leak an outstanding lease or create an immediate retry loop.
+    settle();
+  }
+};
+
+/** Check the configured threshold; invalid/unavailable usage never triggers. */
 const checkAndTrigger = (ctx: ProactiveContext, source: string) => {
   const settings = loadSettings();
   const threshold = getModelThreshold(settings, ctx.model);
-
-  // No threshold → nothing to do (pi-core's global threshold owns it)
   if (!threshold) return;
 
   const contextWindow = ctx.model?.contextWindow ?? 0;
@@ -65,66 +84,25 @@ const checkAndTrigger = (ctx: ProactiveContext, source: string) => {
   if (effectiveThreshold == null) return;
 
   const usage = ctx.getContextUsage?.();
-  if (!usage || usage.tokens === null) return;
+  const tokens = usage?.tokens;
+  if (typeof tokens !== "number" || !Number.isFinite(tokens) || tokens < 0) return;
+  if (tokens <= effectiveThreshold) return;
 
-  // This threshold's compaction trigger point.
-
-  // Only trigger if context EXCEEDS the threshold.
-  if (usage.tokens <= effectiveThreshold) return;
-
-  // Cooldown guard — prevent double-trigger within 3s of last compaction.
-  if (isCoolingDown()) return;
-
-  try {
-    const pct = Math.round((usage.tokens / contextWindow) * 100);
-    ctx?.ui?.notify?.(
-      `pi-vcc: [${source}] Context at ${pct}% exceeds threshold (${formatTokens(effectiveThreshold)} tok). Compacting...`,
-      "info",
-    );
-  } catch {}
-
-  // Set cooldown IMMEDIATELY (before ctx.compact() runs) to prevent
-  // pi-core's own _checkCompaction from also triggering compaction
-  // on the same turn.
-  setCooldown();
-
-  // Mark that this compaction was triggered by us, so session_before_compact
-  // doesn't cancel it if tokensBefore differs from getContextUsage().
-  proactiveTriggerActive = true;
-
-  ctx.compact?.();
+  const pct = Math.round((tokens / contextWindow) * 100);
+  requestCompaction(ctx,
+    `pi-vcc: [${source}] Context at ${pct}% exceeds threshold (${formatTokens(effectiveThreshold)} tok). Compacting...`);
 };
 
 /** Force compaction for Codex responses that report an output limit as an error. */
 const triggerCodexOutputLimitCompaction = (ctx: ProactiveContext) => {
-  if (isCoolingDown()) return;
-
-  try {
-    ctx?.ui?.notify?.(
-      "pi-vcc: Codex reached its maximum output token limit. Compacting...",
-      "info",
-    );
-  } catch {}
-
-  setCooldown();
-  proactiveTriggerActive = true;
-  ctx.compact?.({ customInstructions: CODEX_OUTPUT_LIMIT_COMPACT_INSTRUCTION });
+  requestCompaction(ctx, "pi-vcc: Codex reached its maximum output token limit. Compacting...",
+    CODEX_OUTPUT_LIMIT_COMPACT_INSTRUCTION);
 };
 
 /** Force compaction when Codex omits the model identity from an overflow error. */
 const triggerCodexContextOverflowCompaction = (ctx: ProactiveContext) => {
-  if (isCoolingDown()) return;
-
-  try {
-    ctx?.ui?.notify?.(
-      "pi-vcc: Codex input exceeded the context window. Compacting...",
-      "info",
-    );
-  } catch {}
-
-  setCooldown();
-  proactiveTriggerActive = true;
-  ctx.compact?.({ customInstructions: CODEX_CONTEXT_OVERFLOW_COMPACT_INSTRUCTION });
+  requestCompaction(ctx, "pi-vcc: Codex input exceeded the context window. Compacting...",
+    CODEX_CONTEXT_OVERFLOW_COMPACT_INSTRUCTION);
 };
 
 const hasCurrentModelIdentity = (message: unknown, model: any): boolean => {
@@ -157,17 +135,13 @@ const lastAssistantMessage = (event: unknown): unknown => {
  *    different threshold. Check immediately in case current context exceeds
  *    the new threshold.
  *
- * 3. `session_compact` — cooldown tracking + clear proactiveTriggerActive.
- *    After any compaction completes, we set a cooldown to prevent
- *    double-triggering and clear the self-initiated flag.
+ * 3. `session_compact` — cooldown tracking and recovery bookkeeping.
+ *    A proactive request is protected until Pi settles its callbacks, even
+ *    if a semantic pass takes much longer than the cooldown.
  *
- * `session_before_compact` reads `isProactiveTriggerActive()` to decide
- * whether to cancel. When our proactive trigger fires, ctx.compact() is
- * queued but hasn't run yet. By the time session_before_compact actually
- * fires, tokensBefore may differ from the getContextUsage() snapshot
- * that triggered the compact. Without the flag, the threshold guard would
- * cancel the compaction we ourselves requested — producing confusing
- * "Compacting..." then "Skipped compaction" notifications.
+ * The before-compact hook reads isProactiveTriggerActive for continuation
+ * bookkeeping. No manual or core-owned compaction is cancelled here.
+ * This lease coordinates VCC's own requests, not Pi's internal scheduler.
  */
 export const registerProactiveThresholdHook = (pi: ExtensionAPI) => {
   // Codex reports output-limit responses as errors instead of the standard
@@ -206,17 +180,13 @@ export const registerProactiveThresholdHook = (pi: ExtensionAPI) => {
     checkAndTrigger(ctx, "model-switch");
   });
 
-  // Track compaction completion: set cooldown and clear self-initiated flag
+  // Keep the request lease until its own callback settles it. A core/manual
+  // session_compact event is not proof that this proactive request completed.
   pi.on("session_compact", () => {
     setCooldown();
-    proactiveTriggerActive = false;
     clearCodexContextOverflowPending();
   });
 
-  // Reset state on session start so state doesn't leak between sessions
-  pi.on("session_start", () => {
-    lastCompactTime = 0;
-    proactiveTriggerActive = false;
-    clearCodexContextOverflowPending();
-  });
+  pi.on("session_start", resetProactiveState);
+  pi.on("session_shutdown", resetProactiveState);
 };

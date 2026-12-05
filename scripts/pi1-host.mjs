@@ -74,7 +74,7 @@ export default function () {
     additionalExtensionPaths: [...manifest.pi.extensions.map(p => resolve(repo, p)), identityPath],
     extensionFactories: [sdk.createCodemodeExtension({ mode: 'only', models: false }), pi => {
       api = pi;
-      for (const event of ['tool_call', 'tool_result', 'tool_execution_start', 'tool_execution_end', 'session_start', 'session_shutdown', 'provider_stream_event', 'agent_settled']) pi.on(event, e => { events.push(e); });
+      for (const event of ['tool_call', 'tool_result', 'tool_execution_start', 'tool_execution_end', 'session_start', 'session_shutdown', 'provider_stream_event', 'agent_settled', 'session_compact']) pi.on(event, e => { events.push(e); });
       pi.on('tool_call', e => {
         if (e.toolName === 'probe_echo' && e.input.value === -1) return { block: true, reason: 'offline-policy-block' };
       });
@@ -379,6 +379,38 @@ export default function () {
         await new Promise(ok => semanticServer.close(ok));
       }
     }
+
+    // Test the actual ExtensionContext.compact callback path, rather than
+    // directly invoking a mocked hook. Pi-core auto-compaction is disabled by
+    // the in-memory settings; this isolates VCC's proactive request lifecycle.
+    faux.setResponses([
+      fauxAssistantMessage('First proactive fixture response.'),
+      fauxAssistantMessage('Second proactive fixture response.'),
+    ]);
+    await session.prompt('Prepare synthetic threshold fixture.');
+    await session.prompt('Continue synthetic threshold fixture.');
+    const beforeProactiveCount = session.sessionManager.getBranch().filter(e => e.type === 'compaction').length;
+    const beforeProactiveEvents = events.filter(e => e.type === 'session_compact').length;
+    writeFileSync(vccConfigPath, JSON.stringify({
+      overrideDefaultCompaction: true, debug: false,
+      globalThreshold: { compactAtTokens: 1 },
+      semanticCompaction: { enabled: false },
+    }));
+    const beforeProactiveCalls = faux.state.callCount;
+    faux.setResponses([fauxAssistantMessage('Clean completion above configured threshold.')]);
+    await session.prompt('Trigger one proactive deterministic compaction.');
+    const deadline = Date.now() + 5000;
+    while (events.filter(e => e.type === 'session_compact').length === beforeProactiveEvents && Date.now() < deadline) {
+      await new Promise(ok => setTimeout(ok, 20));
+    }
+    await session.waitForIdle();
+    assert.equal(events.filter(e => e.type === 'session_compact').length, beforeProactiveEvents + 1,
+      'one actual proactive session_compact event');
+    assert.equal(session.sessionManager.getBranch().filter(e => e.type === 'compaction').length, beforeProactiveCount + 1);
+    assert.equal(session.sessionManager.getBranch().findLast(e => e.type === 'compaction')?.details?.compactor, 'pi-vcc');
+    assert.equal(faux.state.callCount, beforeProactiveCalls + 1, 'no extra native inference during proactive compaction');
+    writeFileSync(vccConfigPath, JSON.stringify({ overrideDefaultCompaction: true, debug: false, semanticCompaction: { enabled: false } }));
+    console.log(JSON.stringify({ proactiveLifecycle: 'pass', pi: sdk.VERSION, compactions: 1 }));
 
     await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'reload' });
     assert(events.some(e => e.type === 'session_shutdown'));
