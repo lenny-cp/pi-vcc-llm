@@ -65,6 +65,32 @@ describe("OpenAI-compatible semantic client", () => {
     ]);
   });
 
+  test("disables Qwen4 reasoning without changing other models", async () => {
+    for (const [model, disableThinking, expectedEffort] of [
+      ["qwen4-35b-a3b", true, "off"],
+      ["qwen4-35b-a3b", false, undefined],
+      ["other-model", true, undefined],
+      ["other-model", false, undefined],
+    ] as const) {
+      let body: any;
+      await requestSemanticCompletion({
+        settings: { ...settings, disableThinking },
+        model,
+        prompts,
+        fetchImpl: async (_url, init) => {
+          body = JSON.parse(String(init.body));
+          return new Response(JSON.stringify({
+            choices: [{ message: { content: "{}" } }],
+          }), { status: 200 });
+        },
+      });
+      expect(body.reasoning_effort).toBe(expectedEffort);
+      expect(body.chat_template_kwargs).toEqual(
+        disableThinking ? { enable_thinking: false } : undefined,
+      );
+    }
+  });
+
   test("falls back to the legacy configured model for direct callers", async () => {
     let body: any;
     await requestSemanticCompletion({

@@ -105,6 +105,8 @@ export const requestSemanticCompletion = async (options: {
   }, options.settings.timeoutMs);
 
   try {
+    const model = options.model ?? options.settings.model;
+    const isQwen4 = model?.toLowerCase().startsWith("qwen4-") ?? false;
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (options.settings.apiKey) {
       headers.authorization = `Bearer ${options.settings.apiKey}`;
@@ -117,7 +119,7 @@ export const requestSemanticCompletion = async (options: {
         headers,
         signal: controller.signal,
         body: JSON.stringify({
-          model: options.model ?? options.settings.model,
+          model,
           messages: [
             { role: "system", content: options.prompts.system },
             { role: "user", content: options.prompts.user },
@@ -126,7 +128,10 @@ export const requestSemanticCompletion = async (options: {
           temperature: options.settings.temperature,
           presence_penalty: 0,
           ...(options.settings.disableThinking
-            ? { chat_template_kwargs: { enable_thinking: false } }
+            ? {
+                chat_template_kwargs: { enable_thinking: false },
+                ...(isQwen4 ? { reasoning_effort: "off" } : {}),
+              }
             : {}),
           ...(options.jsonSchema
             ? {
