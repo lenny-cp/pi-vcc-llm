@@ -3,6 +3,7 @@
 // PI1_HOST_PACKAGE may point at the installed host rather than local dev deps.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createServer } from 'node:http';
 import { findPackageJSON } from 'node:module';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -27,6 +28,11 @@ const agentDir = join(root, 'agent');
 mkdirSync(agentDir);
 mkdirSync(join(root, '.pi'));
 process.env.PI_CODING_AGENT_DIR = agentDir;
+const vccConfigPath = join(agentDir, 'pi-vcc-config.json');
+process.env.PI_VCC_CONFIG_PATH = vccConfigPath;
+// Make the test independent of inherited VCC/Fabric settings.
+delete process.env.PI_FABRIC_COMPACTION_ENGINE;
+writeFileSync(vccConfigPath, JSON.stringify({ overrideDefaultCompaction: true, debug: false, semanticCompaction: { enabled: false } }));
 const host = process.env.PI1_HOST_PACKAGE;
 const hostEntry = process.env.PI1_HOST_ENTRY === 'bundle' ? 'dist/bundle/index.js' : 'dist/index.js';
 const sdk = await import(host ? pathToFileURL(join(host, hostEntry)).href : '@earendil-works/pi-coding-agent');
@@ -261,6 +267,118 @@ export default function () {
     assert.equal(session.getLastAssistantText(), 'after-abort');
     assert.equal(events.filter(e => e.type === 'agent_settled').at(-1)?.aborted, false);
     assert.equal(sessionEvents.filter(e => e.type === 'agent_settled').at(-1)?.aborted, false);
+
+
+    // Exercise the real session_before_compact lifecycle, including durable
+    // custom entries and a subsequent compaction. All inference is simulated.
+    // The test uses an explicit localhost fallback for the faux provider,
+    // never a managed LIM endpoint or an external server.
+    const semanticMarker = '<!-- pi-vcc-semantic:v1 -->';
+    const semanticType = 'pi-vcc-semantic-memory-v1';
+    const semanticRequests = [];
+    let semanticReply;
+    const semanticServer = createServer((req, res) => {
+      let body = '';
+      req.setEncoding('utf8');
+      req.on('data', chunk => { body += chunk; });
+      req.on('end', () => {
+        try {
+          semanticRequests.push({ path: req.url, method: req.method, body: JSON.parse(body) });
+          res.setHeader('content-type', 'application/json');
+          res.end(JSON.stringify(semanticReply));
+        } catch {
+          res.statusCode = 400;
+          res.end('{}');
+        }
+      });
+    });
+    try {
+      await new Promise((ok, reject) => {
+        semanticServer.once('error', reject);
+        semanticServer.listen(0, '127.0.0.1', ok);
+      });
+      const endpoint = 'http://127.0.0.1:' + semanticServer.address().port + '/v1/chat/completions';
+      const semanticConfig = enabled => writeFileSync(vccConfigPath, JSON.stringify({
+        overrideDefaultCompaction: true, debug: false,
+        semanticCompaction: { enabled, endpoint, timeoutMs: 2000, maxOutputTokens: 512 },
+      }));
+      semanticConfig(true);
+      faux.setResponses([
+        fauxAssistantMessage('Decision A remains the active approach.'),
+        fauxAssistantMessage('Prepared a follow-up check.'),
+      ]);
+      await session.prompt('Use synthetic decision A for this compatibility probe.');
+      await session.prompt('Continue the compatibility probe.');
+      const evidence = session.sessionManager.getBranch().findLast(e =>
+        e.type === 'message' && e.message.role === 'user' &&
+        JSON.stringify(e.message.content).includes('synthetic decision A'));
+      assert(evidence, 'semantic evidence must be a real session entry');
+      semanticReply = { choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({
+        schemaVersion: 1, updatedAt: '2026-01-01T00:00:00.000Z',
+        goals: [], findings: [],
+        decisions: [{ id: 'decision-a', decision: 'Use synthetic decision A',
+          status: 'active', evidenceEntryIds: [evidence.id] }],
+        rejectedApproaches: [], openQuestions: [], blockers: [], preferences: [],
+      }) } }] };
+      const beforeSemanticCalls = faux.state.callCount;
+      const hybrid = await session.compact('__pi_vcc__');
+      assert.equal(faux.state.callCount, beforeSemanticCalls, 'hybrid uses only its explicit semantic endpoint');
+      assert.equal(semanticRequests.length, 1, 'exactly one semantic request');
+      assert.equal(semanticRequests[0].method, 'POST');
+      assert.equal(semanticRequests[0].path, '/v1/chat/completions');
+      assert.equal(semanticRequests[0].body.model, 'test');
+      assert.equal(semanticRequests[0].body.max_tokens, 512);
+      assert.equal(semanticRequests[0].body.response_format.json_schema.strict, true);
+      assert(hybrid.summary.includes(semanticMarker), 'semantic memory is rendered');
+      assert(hybrid.summary.includes('Use synthetic decision A'));
+      const hybridBranch = session.sessionManager.getBranch();
+      const hybridCheckpoint = hybridBranch.findLast(e => e.type === 'compaction');
+      assert.equal(hybridCheckpoint?.details?.semanticCompaction?.status, 'success');
+      const stored = hybridBranch.findLast(e => e.type === 'custom' && e.customType === semanticType);
+      assert(stored, 'semantic state is persisted on the active session lineage');
+      assert.equal(stored.data.decisions[0].id, 'decision-a');
+      assert.deepEqual(stored.data.decisions[0].evidenceEntryIds, [evidence.id]);
+
+      faux.setResponses([
+        fauxAssistantMessage('Continuing after hybrid compaction.'),
+        fauxAssistantMessage('Ready to compact again.'),
+      ]);
+      await session.prompt('Perform another synthetic check.');
+      await session.prompt('Continue after that check.');
+      semanticReply = { choices: [{ finish_reason: 'length', message: { content: '{"incomplete":' } }] };
+      const beforeFailureCalls = faux.state.callCount;
+      const failedHybrid = await session.compact('__pi_vcc__');
+      assert.equal(faux.state.callCount, beforeFailureCalls, 'no native model retry on failed semantic pass');
+      assert.equal(semanticRequests.length, 2, 'no extra semantic retry');
+      const failedBranch = session.sessionManager.getBranch();
+      const failedCheckpoint = failedBranch.findLast(e => e.type === 'compaction');
+      assert.equal(failedCheckpoint?.details?.semanticCompaction?.status, 'failed');
+      assert.equal(failedCheckpoint?.details?.semanticCompaction?.failureCode, 'truncated');
+      assert(failedHybrid.summary.includes('Use synthetic decision A'), 'previous semantic state survives failure');
+      assert(failedHybrid.summary.includes('may be outdated'), 'retained state is marked stale');
+      assert.equal(failedBranch.filter(e => e.type === 'custom' && e.customType === semanticType).length, 1,
+        'failed pass does not persist replacement memory');
+
+      semanticConfig(false);
+      faux.setResponses([
+        fauxAssistantMessage('Deterministic continuation.'),
+        fauxAssistantMessage('Ready for deterministic compaction.'),
+      ]);
+      await session.prompt('Disable the semantic pass for this fixture.');
+      await session.prompt('Check deterministic fallback.');
+      const beforeDisabledCalls = faux.state.callCount;
+      await session.compact('__pi_vcc__');
+      assert.equal(faux.state.callCount, beforeDisabledCalls);
+      assert.equal(semanticRequests.length, 2, 'disabled mode makes no semantic request');
+      console.log(JSON.stringify({ semanticLifecycle: 'pass', pi: sdk.VERSION,
+        requests: semanticRequests.length, outcomes: ['success', 'truncated', 'disabled'] }));
+    } finally {
+      writeFileSync(vccConfigPath, JSON.stringify({ overrideDefaultCompaction: true, debug: false, semanticCompaction: { enabled: false } }));
+      if (semanticServer.listening) {
+        semanticServer.closeAllConnections();
+        await new Promise(ok => semanticServer.close(ok));
+      }
+    }
 
     await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'reload' });
     assert(events.some(e => e.type === 'session_shutdown'));

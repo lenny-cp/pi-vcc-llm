@@ -25,6 +25,8 @@ jobs:
         with:
           node-version: 24
       - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
       - name: Install locked development dependencies
         run: bun install --frozen-lockfile
       - name: Typecheck
@@ -49,6 +51,8 @@ jobs:
         with:
           node-version: 24
       - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
       - name: Install locked baseline
         run: bun install --frozen-lockfile
       - name: Resolve exact Pi 1.8.0 candidate
@@ -58,9 +62,26 @@ jobs:
             "@earendil-works/pi-agent-core@${PI1_EXPECTED_VERSION}" \
             "@earendil-works/pi-ai@${PI1_EXPECTED_VERSION}"
           bun install --frozen-lockfile
+      - name: Record candidate dependency provenance
+        run: |
+          mkdir -p .tmp/pi-1.8.0-lock
+          cp package.json bun.lock .tmp/pi-1.8.0-lock/
+          (
+            cd .tmp/pi-1.8.0-lock
+            sha256sum package.json bun.lock > SHA256SUMS
+            printf 'commit=%s\nbun=%s\nnode=%s\n' "$GITHUB_SHA" "$(bun --version)" "$(node --version)" > provenance.txt
+          )
       - name: Typecheck against Pi 1.8.0
         run: bun run typecheck
       - name: Unit and regression tests (no real sessions)
         run: bun run test
       - name: Offline host lifecycle (Pi 1.8.0)
         run: bun run test:host
+      - name: Preserve tested Pi 1.8.0 lock
+        uses: actions/upload-artifact@v4
+        with:
+          name: pi-1.8.0-dependency-lock
+          path: .tmp/pi-1.8.0-lock/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 30
