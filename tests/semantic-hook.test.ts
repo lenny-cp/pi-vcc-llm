@@ -32,7 +32,8 @@ beforeAll(async () => {
     req.on("data", (chunk) => { raw += chunk; });
     req.on("end", () => {
       requests++;
-      res.end(JSON.stringify(respond(JSON.parse(raw))));
+      const body = respond(JSON.parse(raw));
+    res.end(JSON.stringify(body));
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -310,5 +311,24 @@ describe("semantic compaction hook integration", () => {
     const coreEvent = { ...event(), customInstructions: undefined };
     expect(mock.invoke(coreEvent)).toBeUndefined();
     expect(mock.appended).toHaveLength(0);
+  });
+});
+
+
+describe("semantic transport failure retains operational memory", () => {
+  test("oversized completion falls back without persisting replacement state", async () => {
+    writeConfig({ enabled: true });
+    respond = reply("x".repeat(4 * 1024 * 1024));
+    const mock = createMock();
+    const result = await mock.invoke(event([
+      ...messages(),
+      { id: "previous", type: "custom", customType: SEMANTIC_MEMORY_CUSTOM_TYPE, data: semanticResponse },
+    ]));
+    expect(requests).toBe(1);
+    expect(mock.appended).toHaveLength(0);
+    expect(result.compaction.summary).toContain("may be outdated");
+    expect(result.compaction.details.report.semantic).toMatchObject({
+      status: "failed", failureCode: "response-too-large", memory: "stale", httpRequests: null,
+    });
   });
 });

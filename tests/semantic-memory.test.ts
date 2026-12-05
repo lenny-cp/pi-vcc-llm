@@ -106,10 +106,11 @@ describe("semantic memory persistence and rendering", () => {
 
   test("drops invented evidence IDs but keeps input and branch IDs", async () => {
     const memory = validMemory();
-    memory.decisions[0].evidenceEntryIds = ["u1", "old-entry", "made-up"];
+    memory.decisions[0].evidenceEntryIds = ["u1", "old-entry", "made-up", "metadata-entry"];
     memory.goals[0].evidenceEntryIds = ["made-up"];
     const { memory: normalized } = await runWithResponse(memory, [
       { type: "message", id: "old-entry" },
+      { type: "custom", id: "metadata-entry", customType: SEMANTIC_MEMORY_CUSTOM_TYPE, data: validMemory() },
     ]);
     expect(normalized.decisions[0].evidenceEntryIds).toEqual(["old-entry", "u1"]);
     expect(normalized.goals[0].evidenceEntryIds).toBeUndefined();

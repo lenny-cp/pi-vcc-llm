@@ -60,3 +60,7 @@ Neither field is a physical cache or tokenizer observation.
 No adaptive thresholds, retention policy or engine routing changes in this
 increment. Live model, Pi-core arbitration, physical cache, tokenizer counts,
 router autoload and performance tests remain pending.
+
+## Integrity pass
+
+A bodyless HTTP response (204/205/304) must not throw from a Node response callback. Semantic transport now constructs null-body Responses for those statuses, bounds the actual buffered response to 4 MiB (independent of Content-Length), rejects interrupted streams and retains the structured response-too-large code. Failure still uses deterministic VCC or stale prior memory. The ceiling is an explicit transport safety choice, not a generated-token limit or measured model optimum. No extra inference request, retry, or policy change.

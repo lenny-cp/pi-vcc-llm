@@ -6,6 +6,11 @@ import type { SemanticCompactionSettings } from "../core/settings";
 // longer than 300 s. A non-streamed completion only sends headers once it is
 // done, which slow local models exceed; node:http has no such cap, so
 // timeoutMs alone decides.
+// Bound the buffered completion, independently of server-provided Content-Length.
+// The expected semantic JSON is small; even 32768 generated tokens normally
+// fit comfortably. This is a transport safety ceiling, not a token budget.
+export const MAX_SEMANTIC_RESPONSE_BYTES = 4 * 1024 * 1024;
+
 export const httpFetch = (url: string, init: RequestInit): Promise<Response> =>
   new Promise((resolve, reject) => {
     const target = new URL(url);
@@ -18,9 +23,35 @@ export const httpFetch = (url: string, init: RequestInit): Promise<Response> =>
       },
       (res) => {
         const chunks: Buffer[] = [];
-        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        let size = 0;
         res.on("error", reject);
-        res.on("end", () => resolve(new Response(Buffer.concat(chunks), { status: res.statusCode })));
+        res.on("aborted", () => reject(new SemanticClientError("network")));
+        res.on("data", (chunk: Buffer) => {
+          size += chunk.length;
+          if (size > MAX_SEMANTIC_RESPONSE_BYTES) {
+            reject(new SemanticClientError("response-too-large"));
+            res.destroy();
+            request.destroy();
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on("end", () => {
+          // Response forbids non-null bodies for 204, 205 and 304, even
+          // when the Buffer is empty. Catch constructor errors here, not
+          // outside this asynchronous event handler.
+          try {
+            const status = res.statusCode;
+            if (status === undefined || status < 200 || status > 599) {
+              reject(new SemanticClientError("network"));
+              return;
+            }
+            const noBody = status === 204 || status === 205 || status === 304;
+            resolve(new Response(noBody ? null : Buffer.concat(chunks), { status }));
+          } catch {
+            reject(new SemanticClientError("network"));
+          }
+        });
       },
     );
     request.on("error", reject);
@@ -33,6 +64,7 @@ export type SemanticClientFailure =
   | "network"
   | "http"
   | "empty-response"
+  | "response-too-large"
   | "truncated";
 
 export class SemanticClientError extends Error {
@@ -110,9 +142,10 @@ export const requestSemanticCompletion = async (options: {
             : {}),
         }),
       });
-    } catch {
+    } catch (error) {
       if (timedOut) throw new SemanticClientError("timeout");
       if (controller.signal.aborted) throw new SemanticClientError("aborted");
+      if (error instanceof SemanticClientError) throw error;
       throw new SemanticClientError("network");
     }
     if (timedOut) throw new SemanticClientError("timeout");

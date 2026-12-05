@@ -326,10 +326,16 @@ export const runSemanticCompaction = async (options: {
   if (!parsed) {
     throw new SemanticCompactionError("schema-validation", firstSchemaIssue(repaired));
   }
-  // Evidence must point at real entries: drop IDs the model invented.
+  // Evidence must point to messages, not arbitrary session metadata,
+  // compaction checkpoints or the semantic-memory record itself. The hook
+  // supplies the active branch and its messages; standalone callers can also
+  // supply explicit message sources. Membership is not semantic entailment.
   const knownIds = new Set(
     [
-      ...options.branchEntries.map((entry) => (entry as { id?: unknown })?.id),
+      ...options.branchEntries.flatMap((entry) => {
+        const candidate = entry as { type?: unknown; id?: unknown } | null;
+        return candidate?.type === "message" ? [candidate.id] : [];
+      }),
       ...input.entries.map((entry) => entry.entryId),
     ].filter((id): id is string => typeof id === "string" && id.length > 0),
   );
