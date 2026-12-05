@@ -1,0 +1,35 @@
+name: VCC offline checks
+
+# Fork regression only. Never publish or contact a live inference engine.
+on:
+  push:
+    branches:
+      - feature/lim-sandbox-endpoint
+      - len
+  pull_request:
+    branches:
+      - len
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+      - name: Install locked development dependencies
+        run: bun install --frozen-lockfile
+      - name: Typecheck
+        run: bun run typecheck
+      - name: Unit and regression tests (no real sessions)
+        run: bun run test
+      - name: Offline host lifecycle (pinned Pi 1.5.0)
+        run: bun run test:host
