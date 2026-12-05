@@ -23,6 +23,7 @@ const SEMANTIC_SUMMARY_MARKER = "<!-- pi-vcc-semantic:v1 -->";
 
 export type SemanticFailureCode =
   | SemanticClientFailure
+  | "endpoint-policy"
   | "insufficient-context"
   | "invalid-json"
   | "schema-validation"

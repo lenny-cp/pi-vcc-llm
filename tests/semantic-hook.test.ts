@@ -69,7 +69,7 @@ const event = (branchEntries = messages(), previousSummary?: string) => ({
   signal: new AbortController().signal,
 });
 
-const createMock = (options?: { appendThrows?: boolean }) => {
+const createMock = (options?: { appendThrows?: boolean; model?: Record<string, unknown> }) => {
   let handler: ((event: any, ctx: any) => any) | undefined;
   const appended: Array<{ customType: string; data: unknown }> = [];
   const notifications: Array<{ message: string; level: string }> = [];
@@ -88,6 +88,7 @@ const createMock = (options?: { appendThrows?: boolean }) => {
       id: "active-test-model",
       contextWindow: 100000,
       maxTokens: 10000,
+      ...options?.model,
     },
     ui: {
       notify: (message: string, level: string) => notifications.push({ message, level }),
@@ -141,6 +142,46 @@ describe("semantic compaction hook integration", () => {
     expect(result.compaction.summary).not.toContain(SEMANTIC_SUMMARY_MARKER);
     expect(requests).toBe(0);
     expect(mock.appended).toHaveLength(0);
+  });
+
+  test("invalid managed route performs no HTTP request and preserves deterministic summary", async () => {
+    writeConfig({ enabled: true });
+    respond = reply(JSON.stringify(semanticResponse));
+    const mock = createMock({ model: {
+      provider: "local-inference-manager",
+      api: "openai-completions",
+      baseUrl: "http://host.microsandbox.internal:9876/v1",
+    } });
+    const result = await mock.invoke();
+    expect(requests).toBe(0);
+    expect(mock.appended).toHaveLength(0);
+    expect(result.compaction.summary).not.toContain(SEMANTIC_SUMMARY_MARKER);
+    expect(result.compaction.summary.length).toBeGreaterThan(0);
+    expect(result.compaction.details.semanticCompaction).toMatchObject({
+      status: "failed",
+      model: "active-test-model",
+      failureCode: "endpoint-policy",
+    });
+  });
+
+  test("invalid managed route keeps previous memory without contacting fallback", async () => {
+    writeConfig({ enabled: true });
+    respond = reply(JSON.stringify(semanticResponse));
+    const mock = createMock({ model: {
+      provider: "local-inference-manager",
+      api: "openai-completions",
+      baseUrl: "https://example.invalid/v1",
+    } });
+    const branch = [
+      ...messages(),
+      { id: "semantic-1", type: "custom", customType: SEMANTIC_MEMORY_CUSTOM_TYPE, data: semanticResponse },
+    ];
+    const result = await mock.invoke(event(branch));
+    expect(requests).toBe(0);
+    expect(mock.appended).toHaveLength(0);
+    expect(result.compaction.summary).toContain("may be outdated");
+    expect(result.compaction.summary).toContain("[active] Decision: Use approach B");
+    expect(result.compaction.details.semanticCompaction.failureCode).toBe("endpoint-policy");
   });
 
   test("appends validated B-active memory and deterministic Markdown", async () => {

@@ -124,17 +124,31 @@ export interface SemanticCompactionSettings {
 }
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+const LIM_PROVIDER = "local-inference-manager";
+// The LIM provider is managed, not an arbitrary OpenAI-compatible provider.
+// Match its actual host, transport, ports and base path, then construct the
+// canonical destination. No credentials, query, fragment, aliases or suffixes.
+const LIM_BASE_URL = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]|host\.microsandbox\.internal):(808[012])\/v1\/?$/;
 
 /**
- * Where the semantic pass goes: the active pi model's own server when it is a local
- * OpenAI-compatible one (a local inference manager writes that baseUrl for whichever
- * engine runs, so the pass follows engine and port changes), otherwise the configured
- * endpoint. Session content is never sent to a remote provider this way.
+ * For the managed LIM provider, route only to a recognized local engine.
+ * An invalid managed route returns undefined: the hook must skip the network
+ * request and keep deterministic VCC (and any stale semantic memory).
+ * Legacy non-LIM providers retain their existing loopback/fallback behavior.
+ * This resolves a destination, not engine readiness or model residency.
  */
 export const resolveSemanticEndpoint = (
   settings: SemanticCompactionSettings,
-  model: { api?: unknown; baseUrl?: unknown } | undefined,
-): string => {
+  model: { id?: unknown; provider?: unknown; api?: unknown; baseUrl?: unknown } | undefined,
+): string | undefined => {
+  if (model?.provider === LIM_PROVIDER) {
+    if (model.api !== "openai-completions" || typeof model.baseUrl !== "string" ||
+        typeof model.id !== "string" || !model.id.trim() || model.id !== model.id.trim()) return undefined;
+    const match = LIM_BASE_URL.exec(model.baseUrl);
+    // JS's $ can also match before a final newline; require the entire string.
+    if (!match || match[0] !== model.baseUrl) return undefined;
+    return "http://" + match[1] + ":" + match[2] + "/v1/chat/completions";
+  }
   if (model?.api !== "openai-completions" || typeof model.baseUrl !== "string") return settings.endpoint;
   try {
     if (!LOOPBACK_HOSTS.has(new URL(model.baseUrl).hostname)) return settings.endpoint;

@@ -809,16 +809,18 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
 
     const semanticStartedAt = Date.now();
     const semanticModel = (ctx as any)?.model?.id ?? settings.semanticCompaction.model;
-    return runSemanticCompaction({
-      settings: {
-        ...settings.semanticCompaction,
-        endpoint: resolveSemanticEndpoint(settings.semanticCompaction, (ctx as any)?.model),
-      },
-      model: semanticModel,
-      branchEntries: branchEntries as any[],
-      sources: semanticSources,
-      signal: (event as any).signal,
-    }).then(({ memory, rendered, schemaIssue }) => {
+    const runSemanticPass = async () => {
+      const endpoint = resolveSemanticEndpoint(settings.semanticCompaction, (ctx as any)?.model);
+      if (endpoint === undefined) throw new SemanticCompactionError("endpoint-policy");
+      return runSemanticCompaction({
+        settings: { ...settings.semanticCompaction, endpoint },
+        model: semanticModel,
+        branchEntries: branchEntries as any[],
+        sources: semanticSources,
+        signal: (event as any).signal,
+      });
+    };
+    return runSemanticPass().then(({ memory, rendered, schemaIssue }) => {
       try {
         pi.appendEntry(SEMANTIC_MEMORY_CUSTOM_TYPE, memory);
       } catch {
