@@ -1,0 +1,53 @@
+/**
+ * Synthetic, human-labelled regression oracle. This is intentionally not an
+ * LLM judge. A matching string/status and known evidence ID are structural
+ * checks, not proof of semantic entailment or general memory quality.
+ */
+import type { SemanticMemory } from "../../src/semantic/schema";
+
+export const expected = {
+  decision: "Use adapter B",
+  rejected: "Use adapter A",
+  finding: "Offline validation passed",
+  nextAction: "Run the local integration test",
+  evidenceIds: ["u2", "t1", "u3"],
+} as const;
+
+export const scenario = [
+  { entryId: "u1", message: { role: "user", content: "Consider adapter A as a proposal." } },
+  { entryId: "a1", message: { role: "assistant", content: "Adapter A requires network access. Adapter B can run offline." } },
+  { entryId: "u2", message: { role: "user", content: "Reject A. Use adapter B. This is the confirmed decision." } },
+  { entryId: "t1", message: { role: "assistant", content: "Offline validation passed. Local integration has not been tested." } },
+  { entryId: "u3", message: { role: "user", content: "Next action: run the local integration test. Do not claim it is already done." } },
+];
+
+export const expectedMemory = (): SemanticMemory => ({
+  schemaVersion: 1,
+  updatedAt: "2026-01-01T00:00:00.000Z",
+  currentState: { summary: "Adapter B selected; local integration untested",
+    lastValidatedResult: expected.finding, nextAction: expected.nextAction, evidenceEntryIds: ["t1", "u3"] },
+  decisions: [{ id: "adapter-b", decision: expected.decision, status: "active", evidenceEntryIds: ["u2"] }],
+  rejectedApproaches: [{ id: "adapter-a", approach: expected.rejected, reason: "Requires network access", evidenceEntryIds: ["u2"] }],
+  findings: [{ id: "offline", text: expected.finding, evidenceEntryIds: ["t1"] }],
+  goals: [], openQuestions: [], blockers: [], preferences: [],
+});
+
+export function checkMemory(memory: SemanticMemory, knownMessageIds: ReadonlySet<string>) {
+  const active = memory.decisions.find(d => d.decision === expected.decision && d.status === "active");
+  const finding = memory.findings.find(f => f.text === expected.finding);
+  const items = [
+    ...(memory.currentState ? [memory.currentState] : []),
+    ...memory.decisions, ...memory.rejectedApproaches, ...memory.findings, ...memory.goals,
+    ...memory.openQuestions, ...memory.blockers, ...memory.preferences,
+  ];
+  return {
+    activeDecision: Boolean(active),
+    rejectedNotActive: memory.rejectedApproaches.some(d => d.approach === expected.rejected) &&
+      !memory.decisions.some(d => d.decision === expected.rejected && d.status === "active"),
+    validatedFinding: Boolean(finding),
+    nextAction: memory.currentState?.nextAction === expected.nextAction,
+    expectedEvidence: Boolean(active?.evidenceEntryIds?.includes("u2") &&
+      finding?.evidenceEntryIds?.includes("t1") && memory.currentState?.evidenceEntryIds?.includes("u3")),
+    evidenceMembership: items.every(item => (item.evidenceEntryIds ?? []).every(id => knownMessageIds.has(id))),
+  };
+}
