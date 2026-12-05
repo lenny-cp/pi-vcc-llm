@@ -33,3 +33,34 @@ jobs:
         run: bun run test
       - name: Offline host lifecycle (pinned Pi 1.5.0)
         run: bun run test:host
+
+  pi-1-8-compatibility:
+    # Candidate dependencies are resolved only in the disposable CI checkout.
+    # The committed 1.5.0 lock remains the control until 1.8.0 passes.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PI1_EXPECTED_VERSION: '1.8.0'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+      - name: Install locked baseline
+        run: bun install --frozen-lockfile
+      - name: Resolve exact Pi 1.8.0 candidate
+        run: |
+          bun add --dev --exact \
+            "@earendil-works/pi-coding-agent@${PI1_EXPECTED_VERSION}" \
+            "@earendil-works/pi-agent-core@${PI1_EXPECTED_VERSION}" \
+            "@earendil-works/pi-ai@${PI1_EXPECTED_VERSION}"
+          bun install --frozen-lockfile
+      - name: Typecheck against Pi 1.8.0
+        run: bun run typecheck
+      - name: Unit and regression tests (no real sessions)
+        run: bun run test
+      - name: Offline host lifecycle (Pi 1.8.0)
+        run: bun run test:host

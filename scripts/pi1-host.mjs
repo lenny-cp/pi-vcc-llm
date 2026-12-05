@@ -1,4 +1,5 @@
-// Offline Pi 1.5.0 load/lifecycle + native nested-tool/loadout regression.
+// Offline Pi 1.x load/lifecycle + native nested-tool/loadout regression.
+// PI1_EXPECTED_VERSION selects an explicit compatibility target, never a floating latest.
 // PI1_HOST_PACKAGE may point at the installed host rather than local dev deps.
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -8,6 +9,17 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const manifest = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8'));
+const expectedPiVersion = process.env.PI1_EXPECTED_VERSION ?? manifest.devDependencies['@earendil-works/pi-coding-agent'];
+const expectedTypeboxVersion = manifest.devDependencies.typebox;
+assert.match(expectedPiVersion, /^\d+\.\d+\.\d+$/, 'expected Pi version must be exact');
+assert.match(expectedTypeboxVersion, /^\d+\.\d+\.\d+$/, 'expected TypeBox version must be exact');
+for (const name of ['pi-coding-agent', 'pi-agent-core', 'pi-ai']) {
+  const pkg = '@earendil-works/' + name;
+  assert.equal(manifest.devDependencies[pkg], expectedPiVersion, pkg + ' manifest pin');
+  const pkgPath = findPackageJSON(pkg, import.meta.url);
+  assert(pkgPath, pkg + ' resolved manifest');
+  assert.equal(JSON.parse(readFileSync(pkgPath, 'utf8')).version, expectedPiVersion, pkg + ' installed version');
+}
 const scratch = resolve(process.env.PI1_SCRATCH ?? join(repo, '.tmp'));
 mkdirSync(scratch, { recursive: true });
 const root = mkdtempSync(join(scratch, 'pi1-'));
@@ -20,19 +32,19 @@ const hostEntry = process.env.PI1_HOST_ENTRY === 'bundle' ? 'dist/bundle/index.j
 const sdk = await import(host ? pathToFileURL(join(host, hostEntry)).href : '@earendil-works/pi-coding-agent');
 const localSdkUrl = import.meta.resolve('@earendil-works/pi-coding-agent');
 const localSdk = await import(localSdkUrl);
-assert.equal(localSdk.VERSION, "1.5.0", 'resolved development SDK VERSION');
-assert.equal(sdk.VERSION, "1.5.0", 'executing host VERSION');
+assert.equal(localSdk.VERSION, expectedPiVersion, 'resolved development SDK VERSION');
+assert.equal(sdk.VERSION, expectedPiVersion, 'executing host VERSION');
 const typeboxPackage = findPackageJSON('typebox', pathToFileURL(join(sdk.getPackageDir(), 'package.json')));
-assert.equal(JSON.parse(readFileSync(typeboxPackage, 'utf8')).version, '1.3.27');
+assert.equal(JSON.parse(readFileSync(typeboxPackage, 'utf8')).version, expectedTypeboxVersion, 'host TypeBox VERSION');
 const aiPackage = findPackageJSON('@earendil-works/pi-ai/compat', pathToFileURL(join(sdk.getPackageDir(), 'package.json')));
 const aiManifest = JSON.parse(readFileSync(aiPackage, 'utf8'));
-assert.equal(aiManifest.version, "1.5.0");
+assert.equal(aiManifest.version, expectedPiVersion, 'host pi-ai VERSION');
 const aiUrl = pathToFileURL(join(dirname(aiPackage), aiManifest.exports['./compat'].import)).href;
 const ai = await import(aiUrl);
 const { fauxProvider, fauxAssistantMessage, fauxToolCall, getCurrentTools } = ai;
 
-test('1.5.0: load, declarations, native nested validation/results, refresh and shutdown', { timeout: 30000 }, async () => {
-  assert.equal(JSON.parse(readFileSync(join(sdk.getPackageDir(), 'package.json'), 'utf8')).version, "1.5.0");
+test(expectedPiVersion + ': load, declarations, native nested validation/results, refresh and shutdown', { timeout: 30000 }, async () => {
+  assert.equal(JSON.parse(readFileSync(join(sdk.getPackageDir(), 'package.json'), 'utf8')).version, expectedPiVersion);
   if (manifest.name === 'pi-namespace') writeFileSync(join(root, '.pi/namespace.json'), JSON.stringify({ builtinNamespace: 'fs', separator: '__' }));
   const settingsManager = sdk.SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false }, defaultTools: ['+codemode'] });
   const faux = fauxProvider({ provider: 'pi1-offline', api: 'pi1-offline-api', models: [{ id: 'test', name: 'Offline test', reasoning: false }], tokenSize: { min: 100, max: 100 } });
