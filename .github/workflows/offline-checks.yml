@@ -15,8 +15,15 @@ permissions:
 
 jobs:
   regression:
+    strategy:
+      fail-fast: false
+      matrix:
+        pi: ['1.5.0', '1.8.0']
+    name: regression (Pi ${{ matrix.pi }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      PI1_EXPECTED_VERSION: ${{ matrix.pi }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -27,61 +34,16 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: '1.4.5'
-      - name: Install locked development dependencies
+      - name: Select locked SDK baseline
+        if: matrix.pi == '1.5.0'
+        run: |
+          cp compat/pi-1.5.0/package.json package.json
+          cp compat/pi-1.5.0/bun.lock bun.lock
+      - name: Install exact locked dependencies
         run: bun install --frozen-lockfile
       - name: Typecheck
         run: bun run typecheck
       - name: Unit and regression tests (no real sessions)
         run: bun run test
-      - name: Offline host lifecycle (pinned Pi 1.5.0)
+      - name: Offline host lifecycle including semantic compaction
         run: bun run test:host
-
-  pi-1-8-compatibility:
-    # Candidate dependencies are resolved only in the disposable CI checkout.
-    # The committed 1.5.0 lock remains the control until 1.8.0 passes.
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      PI1_EXPECTED_VERSION: '1.8.0'
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: '1.4.5'
-      - name: Install locked baseline
-        run: bun install --frozen-lockfile
-      - name: Resolve exact Pi 1.8.0 candidate
-        run: |
-          bun add --dev --exact \
-            "@earendil-works/pi-coding-agent@${PI1_EXPECTED_VERSION}" \
-            "@earendil-works/pi-agent-core@${PI1_EXPECTED_VERSION}" \
-            "@earendil-works/pi-ai@${PI1_EXPECTED_VERSION}"
-          bun install --frozen-lockfile
-      - name: Record candidate dependency provenance
-        run: |
-          mkdir -p .tmp/pi-1.8.0-lock
-          cp package.json bun.lock .tmp/pi-1.8.0-lock/
-          (
-            cd .tmp/pi-1.8.0-lock
-            sha256sum package.json bun.lock > SHA256SUMS
-            printf 'commit=%s\nbun=%s\nnode=%s\n' "$GITHUB_SHA" "$(bun --version)" "$(node --version)" > provenance.txt
-          )
-      - name: Typecheck against Pi 1.8.0
-        run: bun run typecheck
-      - name: Unit and regression tests (no real sessions)
-        run: bun run test
-      - name: Offline host lifecycle (Pi 1.8.0)
-        run: bun run test:host
-      - name: Preserve tested Pi 1.8.0 lock
-        uses: actions/upload-artifact@v4
-        with:
-          name: pi-1.8.0-dependency-lock
-          path: .tmp/pi-1.8.0-lock/
-          include-hidden-files: true
-          if-no-files-found: error
-          retention-days: 30

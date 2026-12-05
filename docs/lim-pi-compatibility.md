@@ -1,14 +1,14 @@
 # V2 — Pi SDK compatibility
 
-Status: initial dual-version CI passed; real semantic lifecycle and dependency-lock preservation in follow-up. Not production acceptance.
+Status: initial dual-version and hybrid lifecycle CI passed. Exact tested 1.8.0 lock adopted as the root development baseline; frozen dual-lock CI confirmation pending. Not production acceptance.
 Base: `len` 1a6f8f2; V1 endpoint commit 89d46e2; baseline CI run
 [47530926650](https://github.com/lenny-cp/pi-vcc-llm/actions/runs/47530926650)
 passed locked install, typecheck, unit/regression suites and offline Pi 1.5.0 host lifecycle.
 
 ## Design
 
-- Keep committed package.json and bun.lock at the proven 1.5.0 development baseline until the candidate has evidence.
-- Resolve the three exact 1.8.0 SDK packages together in a disposable CI checkout, never use latest or silently mix versions. The existing pinned TypeBox is initially unchanged; a peer/runtime mismatch must be investigated, not suppressed.
+- Initially keep the 1.5.0 root baseline until the 1.8.0 candidate has evidence. After the candidate passes, use its exact tested manifest/lock at the root and retain the original 1.5.0 pair under compat/pi-1.5.0.
+- Initial candidate resolution used all three exact 1.8.0 SDK packages together. Subsequent CI installs both committed dependency sets using --frozen-lockfile, with Bun 1.4.5. TypeBox stays at the tested 1.3.27.
 - Parameterize the existing real-host lifecycle probe using PI1_EXPECTED_VERSION. Assert exact manifest and installed SDK versions, host version and existing module identity/TypeBox contracts. Do not weaken assertions to obtain a green job.
 - Separate baseline and candidate jobs: failures in resolution, typecheck, unit tests or real-host lifecycle are distinct evidence.
 - No publish, secrets, real session data, live inference requests or changes to the workstation. The semantic hook integration uses synthetic fixtures and a local test server.
@@ -20,13 +20,27 @@ passed locked install, typecheck, unit/regression suites and offline Pi 1.5.0 ho
 - [x] Inspect dependency resolution and TypeBox compatibility: run 47532634712 resolved all three Pi 1.8.0 SDKs and passed TypeBox 1.3.27 identity/version checks.
 - [x] Initial SDK/hook/type compatibility: no source adaptation was needed for the tested contracts.
 - [x] Confirm full unit/regression suite and host lifecycle on both versions: nested tools, Codemode, deterministic compaction without model call, Fabric delegation, raw provider events, abort/recovery, reload.
-- [ ] Establish semantic-pass lifecycle and threshold behavior on the actual Pi 1.8 host; mocked hooks alone do not prove this.
-- [ ] Review and commit a reproducible 1.8.0 dependency lock (or documented dual-version lock strategy) after validation.
+- [x] Establish hybrid semantic-pass success, persistence, truncated response fallback, disabled mode on both real SDK host lifecycles with a synthetic HTTP server (run 47539225228).
+- [ ] Establish proactive threshold behavior on the actual Pi 1.8 host; mocked hooks alone do not prove this.
+- [x] Review and commit reproducible 1.8.0 root manifest/lock and retained 1.5.0 reference pair.
+- [ ] Confirm frozen dual-lock CI after adoption.
 - [ ] Verify pinned offline package installation, real guest extension loader, actual LIM provider/model switching, timeout/fallback and no accidental router autoload on dev-work-v4.
 - [ ] Explicit approval before merge into len, updating the parent pi-extensions gitlink, or enabling semantic compaction.
 
-This CI experiment is not a full compatibility certification. The candidate lock is ephemeral; no production dependency pin, extension installation or runtime defaults are changed.
+This CI experiment is not a full compatibility certification. Development dependency pins change only on the feature branch; no production extension installation or runtime defaults are changed.
 
 ## Follow-up evidence
 
 [Dual-version CI run 47532634712](https://github.com/lenny-cp/pi-vcc-llm/actions/runs/47532634712) passed both jobs. The 1.8.0 job log confirms Bun 1.4.5, 453 Bun tests, 27 Vitest tests and one SDK host lifecycle test. No production Pi installation was changed. The new host regression exercises a successful hybrid compaction with real branch-entry evidence, persisted semantic state, a truncated semantic response retaining stale state, and disabled mode with zero extra calls. All ordinary model calls use the faux provider; the semantic endpoint is a temporary loopback HTTP fixture. This test remains pending until CI confirms it. Candidate lock artifacts are uploaded only after the candidate passes; manifest/lock checksums and runner provenance are recorded. The committed baseline still stays at 1.5.0 until the candidate lock is reviewed and adopted.
+
+## Exact tested lock adoption
+
+[CI run 47539225228](https://github.com/lenny-cp/pi-vcc-llm/actions/runs/47539225228) completed successfully for both versions; 1.8.0 logs explicitly record semanticLifecycle=pass, two HTTP fixture requests and outcomes success/truncated/disabled. The artifact [15940517353](https://github.com/lenny-cp/pi-vcc-llm/actions/runs/47539225228/artifacts/15940517353) was retrieved and verified independently.
+
+- Source commit: 40ab2a8ff8f31d5d09ed304f3e6ee6a3c24fefc4
+- Bun: 1.4.5; Node: v24.22.3
+- ZIP SHA256: bf00cf3268a70dfb65d9785a6276ed7904c034f061a1926d9aed7bf0f0cf872d
+- package.json SHA256: 14a2c8b0bb981b24a56d77a71f1f81547f9b88513b42ca61334d398d4860c1ab; Git blob: 31b6a047e90b722bca6f8133b7466dd5d999c657
+- bun.lock SHA256: 8ca9311c97d2899ad0bc0b3e6b87fe58e260140805a5e973c8d5caa16f372c5f; Git blob: e258bbb7414d341df276971e4322774002dc4c16
+
+The committed root blobs exactly match the verified artifact. The original 1.5.0 pair remains unchanged at compat/pi-1.5.0 and is selected only in the disposable CI checkout. No live dependency resolution, no second lock migration and no artifact-expiry dependency in future CI. The compatibility pair is excluded from npm packaging. When intentionally updating other development dependencies or scripts, review and refresh both dependency sets; do not silently treat an obsolete control as current.
