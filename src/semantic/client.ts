@@ -300,26 +300,45 @@ export const requestSemanticCompletion = async (options: {
     try {
       payload = await response.json();
     } catch {
+      // C2/R06: a body-parse failure after deadline expiry is a timeout —
+      // terminal, never the retryable empty-response classification — and
+      // admits no further request. Before expiry it stays a plain
+      // empty-response.
+      if (deadlineExpired()) {
+        throw new SemanticClientError("timeout", { dispatched: true, httpStatus });
+      }
       throw new SemanticClientError("empty-response", { dispatched: true, httpStatus });
     }
-    if (deadlineExpired()) throw new SemanticClientError("timeout", { dispatched: true, httpStatus });
-    if (controller.signal.aborted) throw new SemanticClientError("aborted", { dispatched: true, httpStatus });
+    // C2: the observations available from a parsed payload (finish reason and
+    // provider-reported usage) are extracted BEFORE the post-parse deadline
+    // and abort checks so those error paths never omit them.
     const choice = (payload as any)?.choices?.[0];
     const finishReason = mapSemanticFinishReason(choice?.finish_reason);
+    const payloadUsage = extractSemanticUsage(payload);
+    if (deadlineExpired()) {
+      throw new SemanticClientError("timeout", {
+        dispatched: true, httpStatus, finishReason, usage: payloadUsage,
+      });
+    }
+    if (controller.signal.aborted) {
+      throw new SemanticClientError("aborted", {
+        dispatched: true, httpStatus, finishReason, usage: payloadUsage,
+      });
+    }
     // A length stop means cut-off JSON; name it instead of surfacing invalid-json.
     // C2 keeps provider-reported usage from these responses when present.
     if (choice?.finish_reason === "length") {
       throw new SemanticClientError("truncated", {
-        dispatched: true, httpStatus, finishReason: "length", usage: extractSemanticUsage(payload),
+        dispatched: true, httpStatus, finishReason: "length", usage: payloadUsage,
       });
     }
     const content = choice?.message?.content;
     if (typeof content !== "string" || !content.trim()) {
       throw new SemanticClientError("empty-response", {
-        dispatched: true, httpStatus, finishReason, usage: extractSemanticUsage(payload),
+        dispatched: true, httpStatus, finishReason, usage: payloadUsage,
       });
     }
-    return { content, finishReason, usage: extractSemanticUsage(payload), httpStatus };
+    return { content, finishReason, usage: payloadUsage, httpStatus };
   } finally {
     clearTimeout(timeout);
     options.signal?.removeEventListener("abort", abortFromParent);

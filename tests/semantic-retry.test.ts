@@ -758,6 +758,103 @@ describe("E03-B/C.1 R06 absolute deadline and observation integrity", () => {
   });
 });
 
+// ---------------------------------------------------------------------------
+// E03-D C2 preflight: observation integrity on post-parse deadline/abort
+// paths and the body-parse-failure-after-expiry classification. Deterministic
+// controls with valid response usage and expiry during response processing.
+// ---------------------------------------------------------------------------
+
+describe("E03-D C2 preflight observation integrity", () => {
+  test("deadline expiry during response processing preserves the parsed observations", async () => {
+    // Deterministic control: the response arrives immediately (status 201),
+    // but the body only resolves after the shared deadline has expired. The
+    // parsed payload carries valid usage and a finish reason; the terminal
+    // timeout must keep all three observations and admit no second attempt
+    // even with maxAttempts 2 (the deadline has expired).
+    const fetchImpl = (async () => ({
+      ok: true,
+      status: 201,
+      json: async () => { await delay(120); return completion(validMemory()); },
+    })) as any;
+    const running = runSemanticCompaction({
+      settings: directSettings({ timeoutMs: 30, maxAttempts: 2 }),
+      branchEntries: messages(),
+      sources: directSources(),
+      fetchImpl,
+    });
+    const error = await running.then(() => null, (caught) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect(semanticFailureCode(error)).toBe("timeout");
+    const attempts = (error as any).attempts;
+    // The expired deadline admits no further request.
+    expect(attempts).toHaveLength(1);
+    expect(attempts[0]).toMatchObject({
+      ordinal: 1,
+      outcome: "request-failed",
+      failureCode: "timeout",
+      httpStatus: 201,
+      finishReason: "stop",
+      usage: { promptTokens: 11, completionTokens: 22, totalTokens: 33 },
+    });
+  });
+
+  test("a body-parse failure after deadline expiry is a terminal timeout", async () => {
+    // Deterministic control: the body parse fails only after the shared
+    // deadline has expired. The classification must be timeout (terminal),
+    // never the retryable empty-response, and no second request is admitted.
+    let parseCalls = 0;
+    const fetchImpl = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => { parseCalls++; await delay(120); throw new SyntaxError("broken body"); },
+    })) as any;
+    const running = runSemanticCompaction({
+      settings: directSettings({ timeoutMs: 30, maxAttempts: 2 }),
+      branchEntries: messages(),
+      sources: directSources(),
+      fetchImpl,
+    });
+    const error = await running.then(() => null, (caught) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect(semanticFailureCode(error)).toBe("timeout");
+    const attempts = (error as any).attempts;
+    expect(parseCalls).toBe(1);
+    expect(attempts).toHaveLength(1);
+    expect(attempts[0]).toMatchObject({
+      ordinal: 1,
+      outcome: "request-failed",
+      failureCode: "timeout",
+      httpStatus: 200,
+      finishReason: null,
+    });
+  });
+
+  test("a body-parse failure before expiry keeps the retryable empty-response classification", async () => {
+    // Control: unchanged B3 behavior. A parse failure well inside the deadline
+    // stays empty-response and remains retry-eligible: maxAttempts 2 dispatches
+    // exactly two attempts, both observed.
+    const fetchImpl = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => { throw new SyntaxError("broken body"); },
+    })) as any;
+    const running = runSemanticCompaction({
+      settings: directSettings({ timeoutMs: 5000, maxAttempts: 2 }),
+      branchEntries: messages(),
+      sources: directSources(),
+      fetchImpl,
+    });
+    const error = await running.then(() => null, (caught) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect(semanticFailureCode(error)).toBe("empty-response");
+    const attempts = (error as any).attempts;
+    expect(attempts).toHaveLength(2);
+    for (const attempt of attempts) {
+      expect(attempt).toMatchObject({ outcome: "request-failed", failureCode: "empty-response", httpStatus: 200 });
+    }
+  });
+});
+
 describe("E03-B/C.1 R07 explicit retry exhaustion", () => {
   test("two consecutive retryable failures exhaust the budget and retain the LKG memory", async () => {
     writeConfig({ enabled: true, maxAttempts: 2 });
