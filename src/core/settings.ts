@@ -94,6 +94,23 @@ export interface PiVccSettings {
    * pi-vcc compiler. Disabled by default and always fails open to VCC-only.
    */
   semanticCompaction?: SemanticCompactionSettings;
+  /**
+   * E03-D: opt-in character budget for the final compaction summary.
+   * Disabled by default; when disabled the composed summary and the report
+   * are byte-for-byte the pre-D outputs. Units are JavaScript UTF-16 code
+   * units, not tokens.
+   */
+  summaryBudget?: SummaryBudgetSettings;
+}
+
+export interface SummaryBudgetSettings {
+  enabled: boolean;
+  /** Positive finite integer limit for the whole final summary, markers and
+   * separators included. UTF-16 code units. */
+  maxChars: number;
+  /** Positive finite integer limit for the semantic section alone; never
+   * exceeds maxChars. UTF-16 code units. */
+  semanticMaxChars: number;
 }
 
 export interface SemanticCompactionSettings {
@@ -182,14 +199,22 @@ const DEFAULT_SEMANTIC_COMPACTION_SETTINGS: SemanticCompactionSettings = {
   failureMode: "vcc-only",
 };
 
-type LoadedPiVccSettings = Omit<PiVccSettings, "semanticCompaction"> & {
+const DEFAULT_SUMMARY_BUDGET_SETTINGS: SummaryBudgetSettings = {
+  enabled: false,
+  maxChars: 20000,
+  semanticMaxChars: 6000,
+};
+
+type LoadedPiVccSettings = Omit<PiVccSettings, "semanticCompaction" | "summaryBudget"> & {
   semanticCompaction: SemanticCompactionSettings;
+  summaryBudget: SummaryBudgetSettings;
 };
 
 const DEFAULT_SETTINGS: LoadedPiVccSettings = {
   overrideDefaultCompaction: true,
   debug: false,
   semanticCompaction: DEFAULT_SEMANTIC_COMPACTION_SETTINGS,
+  summaryBudget: DEFAULT_SUMMARY_BUDGET_SETTINGS,
 };
 
 const finiteNumber = (
@@ -254,6 +279,32 @@ const normalizeSemanticCompactionSettings = (
     maxAttempts: candidate.maxAttempts === 2 ? 2 : 1,
     failureMode: "vcc-only",
   };
+};
+
+/** E03-D1: positive finite integer limits; invalid values fall back to the
+ * defaults. The contract invariant semanticMaxChars <= maxChars is enforced
+ * by clamping, deterministically. */
+const normalizeSummaryBudgetSettings = (
+  value: unknown,
+): SummaryBudgetSettings => {
+  const candidate = value && typeof value === "object"
+    ? value as Partial<SummaryBudgetSettings>
+    : {};
+  const defaults = DEFAULT_SUMMARY_BUDGET_SETTINGS;
+  const maxChars = finiteNumber(candidate.maxChars, defaults.maxChars, {
+    min: 1,
+    max: 1000000000,
+    integer: true,
+  });
+  const semanticMaxChars = Math.min(
+    finiteNumber(candidate.semanticMaxChars, defaults.semanticMaxChars, {
+      min: 1,
+      max: 1000000000,
+      integer: true,
+    }),
+    maxChars,
+  );
+  return { enabled: candidate.enabled === true, maxChars, semanticMaxChars };
 };
 
 /**
@@ -365,6 +416,9 @@ export function loadSettings(): LoadedPiVccSettings {
     ...(parsed as Partial<PiVccSettings>),
     semanticCompaction: normalizeSemanticCompactionSettings(
       (parsed as Partial<PiVccSettings>).semanticCompaction,
+    ),
+    summaryBudget: normalizeSummaryBudgetSettings(
+      (parsed as Partial<PiVccSettings>).summaryBudget,
     ),
   };
   // Backward compat: defaultThreshold → globalThreshold

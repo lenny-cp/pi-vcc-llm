@@ -335,6 +335,110 @@ export type SemanticOutcome = {
   schemaIssue?: string;
 };
 
+// ---------------------------------------------------------------------------
+// E03-D: report.summaryBudget — independent optional extension of report v1
+// (docs/lim-evaluation-contract.md, "Bounded summary extension (E03-D)").
+// Null is unknown, never zero. Counts are UTF-16 code units, not tokens.
+// ---------------------------------------------------------------------------
+
+export type SummaryBudgetPolicy = "bounded-chars" | "legacy";
+export type SummaryBudgetStatus = "within-budget" | "infeasible" | "not-applied";
+export type SummaryBudgetUnit = "utf16-code-units";
+
+export interface SummaryBudgetV1 {
+  schemaVersion: 1;
+  policy: SummaryBudgetPolicy;
+  status: SummaryBudgetStatus;
+  unit: SummaryBudgetUnit;
+  /** Positive integer or null (policy not applied / legacy report). */
+  maxChars: number | null;
+  semanticMaxChars: number | null;
+  semanticChars: number;
+  deterministicChars: number;
+  separatorChars: number;
+  totalChars: number;
+  /** Whole dropped historical records, or null when the policy did not run. */
+  droppedHistoricalUnits: number | null;
+}
+
+const SUMMARY_BUDGET_POLICIES: ReadonlySet<string> = new Set(["bounded-chars", "legacy"]);
+const SUMMARY_BUDGET_STATUSES: ReadonlySet<string> = new Set(["within-budget", "infeasible", "not-applied"]);
+
+/** Strict consumer-side reader for the summaryBudget extension, mirroring
+ * readSemanticAttempts: missing, unknown-version, malformed or valid. Unknown
+ * codes and structural inconsistencies are malformed, never silently
+ * repaired. The extension-internal identity totalChars === semanticChars +
+ * deterministicChars + separatorChars is enforced here; equality with the
+ * containing report's summaryChars is a producer invariant checked at emit
+ * time in buildCompactionReport (same final string). */
+export type SummaryBudgetReadStatus = "missing" | "unknown-version" | "malformed" | "valid";
+
+export const readSummaryBudget = (
+  value: unknown,
+): { status: SummaryBudgetReadStatus; value?: SummaryBudgetV1 } => {
+  if (value === undefined) return { status: "missing" };
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return { status: "malformed" };
+  const record = value as Record<string, unknown>;
+  if (record.schemaVersion !== 1) {
+    const version = record.schemaVersion;
+    return typeof version === "number" && Number.isSafeInteger(version) && version > 0
+      ? { status: "unknown-version" }
+      : { status: "malformed" };
+  }
+  if (typeof record.policy !== "string" || !SUMMARY_BUDGET_POLICIES.has(record.policy)) {
+    return { status: "malformed" };
+  }
+  if (typeof record.status !== "string" || !SUMMARY_BUDGET_STATUSES.has(record.status)) {
+    return { status: "malformed" };
+  }
+  if (record.unit !== "utf16-code-units") return { status: "malformed" };
+  const positiveOrNull = (key: "maxChars" | "semanticMaxChars"): number | null | undefined => {
+    const v = record[key];
+    if (v === null) return null;
+    if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 1) return undefined;
+    return v;
+  };
+  const maxChars = positiveOrNull("maxChars");
+  const semanticMaxChars = positiveOrNull("semanticMaxChars");
+  if (maxChars === undefined || semanticMaxChars === undefined) return { status: "malformed" };
+  if (maxChars !== null && semanticMaxChars !== null && semanticMaxChars > maxChars) {
+    return { status: "malformed" };
+  }
+  const nonNegative = (key: "semanticChars" | "deterministicChars" | "separatorChars" | "totalChars"): number | null => {
+    const v = record[key];
+    return typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : null;
+  };
+  const semanticChars = nonNegative("semanticChars");
+  const deterministicChars = nonNegative("deterministicChars");
+  const separatorChars = nonNegative("separatorChars");
+  const totalChars = nonNegative("totalChars");
+  if (semanticChars === null || deterministicChars === null || separatorChars === null || totalChars === null) {
+    return { status: "malformed" };
+  }
+  const dropped = record.droppedHistoricalUnits;
+  const droppedOk = dropped === null
+    || (typeof dropped === "number" && Number.isSafeInteger(dropped) && dropped >= 0);
+  if (!droppedOk) return { status: "malformed" };
+  // Extension-internal consistency: the components sum to the total.
+  if (totalChars !== semanticChars + deterministicChars + separatorChars) return { status: "malformed" };
+  return {
+    status: "valid",
+    value: {
+      schemaVersion: 1,
+      policy: record.policy as SummaryBudgetPolicy,
+      status: record.status as SummaryBudgetStatus,
+      unit: "utf16-code-units",
+      maxChars,
+      semanticMaxChars,
+      semanticChars,
+      deterministicChars,
+      separatorChars,
+      totalChars,
+      droppedHistoricalUnits: dropped as number | null,
+    },
+  };
+};
+
 export interface CompactionReportV1 {
   schemaVersion: 1;
   stage: "prepared";
@@ -374,6 +478,11 @@ export interface CompactionReportV1 {
    * and for legacy reports. Independently versioned; unknown extensions never
    * invalidate an otherwise valid report. */
   semanticAttempts?: SemanticAttemptsV1;
+  /** E03-D bounded-summary metadata; independent optional extension. Absent
+   * when the summary budget policy did not run (legacy/default behavior);
+   * readers may then infer the split from marker/separator and label that
+   * inference. Independently versioned; never invalidates the report. */
+  summaryBudget?: SummaryBudgetV1;
 }
 
 const count = (value: unknown, min = 0): number | null =>
@@ -394,6 +503,7 @@ export const buildCompactionReport = (input: {
   semantic?: SemanticOutcome;
   staleMemory?: boolean;
   semanticAttempts?: SemanticAttemptsV1 | null;
+  summaryBudget?: SummaryBudgetV1 | null;
 }): CompactionReportV1 => {
   const tokensBefore = count(input.tokensBefore);
   const retainedTokensEstimate = count(input.retainedTokensEstimate);
@@ -402,6 +512,15 @@ export const buildCompactionReport = (input: {
   // Only a contract-valid extension is emitted; invalid producer input is
   // dropped rather than persisted, so readers never see a malformed record.
   const attemptsRead = readSemanticAttempts(input.semanticAttempts);
+  // The summaryBudget producer invariant: totalChars is measured from the
+  // same final string as summaryChars, so the two must agree; a mismatch
+  // drops the extension rather than persisting a contradictory report.
+  const summaryCharsValue = count(input.summaryChars);
+  const budgetRead = readSummaryBudget(input.summaryBudget);
+  const budgetValue = budgetRead.status === "valid" && budgetRead.value
+    && budgetRead.value.totalChars === summaryCharsValue
+    ? budgetRead.value
+    : null;
   return {
     schemaVersion: 1,
     stage: "prepared",
@@ -438,5 +557,6 @@ export const buildCompactionReport = (input: {
     ...(attemptsRead.status === "valid" && attemptsRead.value
       ? { semanticAttempts: attemptsRead.value }
       : {}),
+    ...(budgetValue ? { summaryBudget: budgetValue } : {}),
   };
 };

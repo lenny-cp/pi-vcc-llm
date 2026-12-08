@@ -12,8 +12,10 @@ export interface CompileInput {
   fileOps?: FileOps;
 }
 
-// Cache-friendly order: stable sections first, volatile sections last
-const HEADER_NAMES = [
+// Cache-friendly order: stable sections first, volatile sections last.
+// Exported for the E03-D summary budget parser, which recognizes exactly
+// these section headers.
+export const HEADER_NAMES = [
   "Session Goal",
   "User Preferences",
   "Files And Changes",
@@ -23,7 +25,7 @@ const HEADER_NAMES = [
   "Earlier Turns",
 ];
 
-const SEPARATOR = "\n\n---\n\n";
+export const SEPARATOR = "\n\n---\n\n";
 
 /** Preamble prepended to every compaction summary. */
 const HANDFOFF_PREAMBLE =

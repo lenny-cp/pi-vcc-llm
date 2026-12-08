@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { statSync, writeFileSync } from "fs";
 import { resolve } from "path";
-import { compile, type CompileInput } from "../core/summarize";
+import { compile, SEPARATOR, type CompileInput } from "../core/summarize";
 import {
   CODEX_CONTEXT_OVERFLOW_COMPACT_INSTRUCTION,
   CODEX_OUTPUT_LIMIT_COMPACT_INSTRUCTION,
@@ -16,8 +16,10 @@ import {
   buildCompactionReport,
   buildSemanticAttempts,
   type SemanticAttemptV1,
+  type SummaryBudgetV1,
   type TriggerHint,
 } from "../core/compaction-report";
+import { applySummaryBudget } from "../core/summary-budget";
 import { triggerInvisibleContinue } from "../core/invisible-continue";
 import { isProactiveTriggerActive } from "./proactive-threshold";
 import { countPiVccCompactionsFromSession, ordinalSuffix } from "../core/compaction-count";
@@ -824,6 +826,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
       semanticCompaction?: PiVccCompactionDetails["semanticCompaction"],
       staleMemory = false,
       semanticAttempts?: ReturnType<typeof buildSemanticAttempts>,
+      summaryBudget?: SummaryBudgetV1,
     ) => ({
       compaction: {
         summary: finalSummary,
@@ -836,6 +839,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
             semantic: semanticCompaction,
             staleMemory,
             semanticAttempts,
+            summaryBudget,
           }),
         },
         tokensBefore: preparation.tokensBefore,
@@ -843,7 +847,34 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
       },
     });
 
-    if (!settings.semanticCompaction.enabled) return finish(summary);
+    // E03-D: the summary budget is a rendering policy only — it never changes
+    // the cut, the memory lifecycle or the persisted semantic record, and it
+    // leaves recall over the unchanged session JSONL intact. With the policy
+    // disabled this composes exactly the pre-D summaries and emits no report
+    // extension, so existing output stays byte-for-byte unchanged.
+    const composeSummary = (
+      semanticSection: string | null,
+    ): { finalSummary: string; summaryBudget?: SummaryBudgetV1 } => {
+      if (!settings.summaryBudget.enabled) {
+        return {
+          finalSummary: semanticSection === null
+            ? summary
+            : `${semanticSection}${SEPARATOR}${summary}`,
+        };
+      }
+      const { summary: finalSummary, budget } = applySummaryBudget({
+        deterministicSummary: summary,
+        semanticSection,
+        maxChars: settings.summaryBudget.maxChars,
+        semanticMaxChars: settings.summaryBudget.semanticMaxChars,
+      });
+      return { finalSummary, summaryBudget: budget };
+    };
+
+    if (!settings.semanticCompaction.enabled) {
+      const composed = composeSummary(null);
+      return finish(composed.finalSummary, undefined, false, undefined, composed.summaryBudget);
+    }
 
     const entryIdByMessage = new Map<unknown, string>();
     for (const entry of branchEntries as any[]) {
@@ -902,8 +933,9 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
         ...(schemaIssue ? { schemaIssue } : {}),
         durationMs: Date.now() - semanticStartedAt,
       };
-      return finish(`${rendered}\n\n---\n\n${summary}`, semanticCompaction, false,
-        buildSemanticAttempts(observedAttempts, "accepted-for-commit"));
+      const composed = composeSummary(rendered);
+      return finish(composed.finalSummary, semanticCompaction, false,
+        buildSemanticAttempts(observedAttempts, "accepted-for-commit"), composed.summaryBudget);
     }).catch((error: unknown) => {
       const failureCode = semanticFailureCode(error);
       // Disposition describes the hook outcome only (C2): a valid candidate
@@ -922,7 +954,8 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
           "warning",
         );
       } catch {}
-      return finish(previous ? `${previous}\n\n---\n\n${summary}` : summary, {
+      const composed = composeSummary(previous || null);
+      return finish(composed.finalSummary, {
         status: "failed",
         model: semanticModel,
         failureCode,
@@ -930,7 +963,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
           ? { schemaIssue: error.schemaIssue }
           : {}),
         durationMs: Date.now() - semanticStartedAt,
-      }, Boolean(previous), buildSemanticAttempts(attempts, disposition));
+      }, Boolean(previous), buildSemanticAttempts(attempts, disposition), composed.summaryBudget);
     });
   });
 
