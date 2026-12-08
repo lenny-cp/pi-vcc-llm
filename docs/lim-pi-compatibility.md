@@ -1,5 +1,11 @@
 # V2 — Pi SDK compatibility
 
+## Active support policy (2026-12-08)
+
+Operator decision: Pi 1.8.0 is the sole required SDK and host lifecycle baseline for E03; no rollback to Pi 1.5.0 is planned. The 1.5.0 lifecycle, dependency refresh and CI gates are retired, not failed or pending. Keep the historical lock pair and evidence below as reference only. The E03 offline CI runs the exact root lock, typecheck, unit/regression suites and real Pi 1.8.0 host lifecycle. The requirement for active-lineage, cancellation and orphan protection is unchanged. Future SDK upgrades require an explicit acceptance decision. Historical JSONL reader compatibility remains independent of runtime SDK support.
+
+## Historical V2 evidence
+
 Status: initial dual-version and hybrid lifecycle CI passed. Exact tested 1.8.0 lock adopted as the root development baseline; frozen dual-lock CI confirmation pending. Not production acceptance.
 Base: `len` 1a6f8f2; V1 endpoint commit 89d46e2; baseline CI run
 [47530926650](https://github.com/lenny-cp/pi-vcc-llm/actions/runs/47530926650)
@@ -55,4 +61,4 @@ CI run [47541376749](https://github.com/lenny-cp/pi-vcc-llm/actions/runs/4754137
 
 ## E02 follow-up / E03
 
-Local Pi 1.8.0 deterministic and hybrid smoke and real-workload compactions were observed. Native automatic compaction was used; this does not establish competing VCC proactive-trigger arbitration or Pi 1.5.0 real-engine acceptance. [E03](lim-e03-spec.md) requires dual-version host lifecycle evidence for memory/checkpoint correlation and orphan/cancel behavior; retain the frozen compatibility matrix.
+Local Pi 1.8.0 deterministic and hybrid smoke and real-workload compactions were observed. Native automatic compaction was used; this does not establish competing VCC proactive-trigger arbitration or Pi 1.5.0 real-engine acceptance. [E03](lim-e03-spec.md) requires locked Pi 1.8.0 host lifecycle evidence for memory/checkpoint correlation and orphan/cancel behavior. Pi 1.5.0 is historical only.

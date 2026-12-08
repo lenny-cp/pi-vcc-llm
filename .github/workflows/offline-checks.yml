@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - feature/lim-sandbox-endpoint
+      - feature/e03-reliable-bounded-vcc
       - len
   pull_request:
     branches:
@@ -15,15 +16,11 @@ permissions:
 
 jobs:
   regression:
-    strategy:
-      fail-fast: false
-      matrix:
-        pi: ['1.5.0', '1.8.0']
-    name: regression (Pi ${{ matrix.pi }})
+    name: regression (Pi 1.8.0)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      PI1_EXPECTED_VERSION: ${{ matrix.pi }}
+      PI1_EXPECTED_VERSION: '1.8.0'
     steps:
       - uses: actions/checkout@v5
         with:
@@ -34,11 +31,6 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: '1.4.5'
-      - name: Select locked SDK baseline
-        if: matrix.pi == '1.5.0'
-        run: |
-          cp compat/pi-1.5.0/package.json package.json
-          cp compat/pi-1.5.0/bun.lock bun.lock
       - name: Install exact locked dependencies
         run: bun install --frozen-lockfile
       - name: Typecheck
