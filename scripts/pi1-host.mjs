@@ -51,17 +51,30 @@ const { fauxProvider, fauxAssistantMessage, fauxToolCall, getCurrentTools } = ai
 
 // Independent re-implementation of the E03-A provenance rule for host-level
 // verification: a memory is Last Known Good only when a persisted VCC
-// compaction with a proven semantic success directly parents it.
+// compaction with a proven semantic success directly parents it. A present
+// report is authoritative; malformed, unknown-version or contradictory
+// reports fail closed and never fall back to the legacy field (E03-A3/R01).
 const resolveProvenLkg = (branch, semanticType) => {
   const byId = new Map(branch.filter(e => e.id).map(e => [e.id, e]));
+  const provenSuccess = (details) => {
+    if (details.report !== undefined) {
+      const report = details.report;
+      if (typeof report !== 'object' || report === null || Array.isArray(report)) return false;
+      if (report.schemaVersion !== 1) return false;
+      if (report.compactor !== undefined && report.compactor !== 'pi-vcc') return false;
+      const semantic = report.semantic;
+      if (typeof semantic !== 'object' || semantic === null) return false;
+      if (semantic.status !== 'success') return false;
+      if (semantic.memory !== undefined && semantic.memory !== 'fresh') return false;
+      if (semantic.failureCode !== undefined && semantic.failureCode !== null) return false;
+      return true;
+    }
+    return details.semanticCompaction?.status === 'success';
+  };
   for (let i = branch.length - 1; i >= 0; i--) {
     const entry = branch[i];
     if (entry?.type !== 'compaction' || entry.details?.compactor !== 'pi-vcc') continue;
-    const report = entry.details?.report;
-    const proven = report && typeof report === 'object'
-      ? report.schemaVersion === 1 && report.semantic?.status === 'success'
-      : entry.details?.semanticCompaction?.status === 'success';
-    if (!proven) continue;
+    if (!provenSuccess(entry.details)) continue;
     const parent = entry.parentId ? byId.get(entry.parentId) : undefined;
     if (parent?.type === 'custom' && parent.customType === semanticType) return parent.data;
   }
@@ -422,6 +435,96 @@ export default function () {
       assert.equal(linkedLkg?.decisions?.[0]?.id, 'decision-a',
         'the proven LKG link still resolves decision-a through the pre-failure compaction');
 
+      // E03-A4 abort window on the real host (R02): cancellation after the
+      // candidate memory append but before Pi's checkpoint persistence.
+      // The VCC extension loads before inline factories and
+      // extensionRunner.emit awaits every session_before_compact handler,
+      // so this later handler runs only after the candidate was appended.
+      // abortCompaction() is the SDK's own cancellation path: compact()'s
+      // post-hook abort check then refuses appendCompaction, leaving a real
+      // orphan candidate in the active lineage. No mocked callbacks.
+      faux.setResponses([
+        fauxAssistantMessage('Work before the abort-window control.'),
+        fauxAssistantMessage('More work before the abort-window control.'),
+      ]);
+      await session.prompt('Prepare the abort-window control.');
+      await session.prompt('Continue towards the abort-window control.');
+      const abortEvidence = [...session.sessionManager.getBranch()].reverse().find(
+        e => e.type === 'message' && e.message.role === 'user' &&
+          JSON.stringify(e.message.content).includes('Prepare the abort-window control'));
+      assert(abortEvidence, 'abort-window evidence entry must be a real session entry');
+      semanticReply = { choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({
+        schemaVersion: 1, updatedAt: '2026-01-01T00:00:00.000Z',
+        goals: [], findings: [],
+        decisions: [{ id: 'decision-orphan', decision: 'Candidate orphaned by the abort',
+          status: 'active', evidenceEntryIds: [abortEvidence.id] }],
+        rejectedApproaches: [], openQuestions: [], blockers: [], preferences: [],
+      }) } }] };
+      const compactionsBeforeAbort = session.sessionManager.getBranch().filter(e => e.type === 'compaction').length;
+      const semanticRequestsBeforeAbort = semanticRequests.length;
+      let observedAppendedCandidate = false;
+      const removeAbortInjector = api.on('session_before_compact', event => {
+        if (event.customInstructions !== '__pi_vcc__') return;
+        // Hard window proof: the candidate must already be persisted before
+        // this handler runs; a missed window fails the probe instead of
+        // faking lifecycle evidence.
+        observedAppendedCandidate = session.sessionManager.getBranch().some(
+          e => e.type === 'custom' && e.customType === semanticType &&
+            e.data?.decisions?.[0]?.id === 'decision-orphan');
+        assert(observedAppendedCandidate,
+          'abort injector must observe the appended candidate (E03-A4 window)');
+        session.abortCompaction();
+      });
+      try {
+        await assert.rejects(() => session.compact('__pi_vcc__'), /cancel|abort/i);
+      } finally {
+        removeAbortInjector();
+      }
+      assert(observedAppendedCandidate, 'the abort was injected after the memory append');
+      const abortBranch = session.sessionManager.getBranch();
+      assert.equal(abortBranch.filter(e => e.type === 'compaction').length, compactionsBeforeAbort,
+        'the aborted pass persisted no checkpoint');
+      assert.equal(semanticRequests.length, semanticRequestsBeforeAbort + 1,
+        'the aborted pass used exactly one semantic request');
+      const orphan = [...abortBranch].reverse().find(
+        e => e.type === 'custom' && e.customType === semanticType &&
+          e.data?.decisions?.[0]?.id === 'decision-orphan');
+      assert(orphan, 'the candidate memory stays persisted as an orphan');
+      assert.equal(abortBranch.filter(e => e.type === 'custom' && e.customType === semanticType).length, 2,
+        'exactly one orphan candidate was appended');
+      assert.equal(resolveProvenLkg(abortBranch, semanticType)?.decisions?.[0]?.id, 'decision-a',
+        'the orphan candidate is never selected as Last Known Good');
+
+      // The next successful compaction after the abort must commit cleanly
+      // and become the new proven Last Known Good memory.
+      faux.setResponses([
+        fauxAssistantMessage('Work after the aborted compaction.'),
+        fauxAssistantMessage('Ready for the recovery compaction.'),
+      ]);
+      await session.prompt('Recover after the aborted compaction.');
+      await session.prompt('Continue towards the recovery compaction.');
+      semanticReply = { choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({
+        schemaVersion: 1, updatedAt: '2026-01-01T00:00:00.000Z',
+        goals: [], findings: [],
+        decisions: [{ id: 'decision-recovered', decision: 'Recovered decision after the abort',
+          status: 'active', evidenceEntryIds: [abortEvidence.id] }],
+        rejectedApproaches: [], openQuestions: [], blockers: [], preferences: [],
+      }) } }] };
+      const recovered = await session.compact('__pi_vcc__');
+      const recoveryBranch = session.sessionManager.getBranch();
+      const recoveryCheckpoint = recoveryBranch.findLast(e => e.type === 'compaction');
+      assert.equal(recoveryCheckpoint?.details?.semanticCompaction?.status, 'success',
+        'the compaction after the aborted pass succeeds');
+      assert.equal(recoveryCheckpoint?.details?.report?.semantic?.memory, 'fresh');
+      const recoveredMemory = recoveryBranch.findLast(e => e.type === 'custom' && e.customType === semanticType);
+      assert.equal(recoveredMemory?.data?.decisions?.[0]?.id, 'decision-recovered');
+      assert.equal(recoveryCheckpoint.parentId, recoveredMemory.id,
+        'the recovery compaction commits with the recovered memory as direct parent');
+      assert.equal(resolveProvenLkg(recoveryBranch, semanticType)?.decisions?.[0]?.id, 'decision-recovered',
+        'the next successful compaction becomes the new Last Known Good');
+      assert(recovered.summary.includes('Recovered decision after the abort'),
+        'the recovery summary renders the new memory');
+
       semanticConfig(false);
       faux.setResponses([
         fauxAssistantMessage('Deterministic continuation.'),
@@ -432,9 +535,10 @@ export default function () {
       const beforeDisabledCalls = faux.state.callCount;
       await session.compact('__pi_vcc__');
       assert.equal(faux.state.callCount, beforeDisabledCalls);
-      assert.equal(semanticRequests.length, 3, 'disabled mode makes no semantic request');
+      assert.equal(semanticRequests.length, 5,
+        'disabled mode makes no semantic request (success, truncated, empty-candidate, abort, recovery)');
       console.log(JSON.stringify({ semanticLifecycle: 'pass', pi: sdk.VERSION,
-        requests: semanticRequests.length, outcomes: ['success', 'truncated', 'empty-candidate', 'disabled'] }));
+        requests: semanticRequests.length, outcomes: ['success', 'truncated', 'empty-candidate', 'abort-orphan', 'recovery', 'disabled'] }));
     } finally {
       writeFileSync(vccConfigPath, JSON.stringify({ overrideDefaultCompaction: true, debug: false, semanticCompaction: { enabled: false } }));
       if (semanticServer.listening) {

@@ -338,6 +338,75 @@ describe("E03-A last-known-good resolution over active ancestry", () => {
       .toBe("Approach B is being implemented");
   });
 
+  test("R01: a malformed report fails closed and never falls back to the legacy field", () => {
+    // The legacy semanticCompaction fallback is reserved for records that
+    // genuinely carry no report. A malformed report (string, null, array)
+    // must not be treated as absent even when the legacy field says success.
+    for (const malformed of ["success", null, [1, 2], 7]) {
+      const branch = [
+        memoryEntry("m1", validMemory()),
+        vccCompaction("c1", "m1"),
+        memoryEntry("m2", { ...validMemory(), currentState: { summary: "Malformed report record" } }),
+        vccCompaction("c2", "m2", { report: malformed }),
+      ];
+      expect(resolveLastKnownGoodMemory(branch)?.currentState?.summary)
+        .toBe("Approach B is being implemented", JSON.stringify(malformed));
+    }
+  });
+
+  test("R01: a contradictory report fails closed instead of proving success", () => {
+    const contradictions: unknown[] = [
+      // success outcome but stale/none memory rendering
+      { schemaVersion: 1, semantic: { status: "success", memory: "stale" } },
+      { schemaVersion: 1, semantic: { status: "success", memory: "none" } },
+      // success outcome but a failure code attached
+      { schemaVersion: 1, semantic: { status: "success", failureCode: "network" } },
+      // a report from a different compactor is not a VCC success
+      { schemaVersion: 1, compactor: "fabric", semantic: { status: "success" } },
+      // a version-1 object without the semantic outcome block
+      { schemaVersion: 1 },
+    ];
+    for (const report of contradictions) {
+      const branch = [
+        memoryEntry("m1", validMemory()),
+        vccCompaction("c1", "m1"),
+        memoryEntry("m2", { ...validMemory(), currentState: { summary: "Contradictory report record" } }),
+        vccCompaction("c2", "m2", { report }),
+      ];
+      expect(resolveLastKnownGoodMemory(branch)?.currentState?.summary)
+        .toBe("Approach B is being implemented", JSON.stringify(report));
+    }
+  });
+
+  test("R01: historical valid VCC checkpoints with full and terse reports stay eligible", () => {
+    // A complete report v1 as buildCompactionReport emits it for a successful
+    // hybrid pass, and a terse historical record, both remain selectable.
+    const fullReport = {
+      schemaVersion: 1, stage: "prepared", compactor: "pi-vcc", mode: "hybrid",
+      triggerHint: "explicit-vcc", contextWindow: 97280, maxOutputTokens: 24576,
+      tokensBefore: 60000, tokensBeforeSource: "pi-preparation", tokensAfter: null,
+      sourceMessageCount: 30, retainedMessageCount: 4, retainedTokensEstimate: 900,
+      retainedTokensSource: "vcc-chars-estimate", summaryChars: 1200,
+      cut: { policy: "legacy", maxKeptTokens: 40000, requestedKeepRecentTokens: 20000, compactAll: false },
+      semantic: { status: "success", memory: "fresh", durationMs: 1234, failureCode: null, schemaRepair: false, httpRequests: 1 },
+    };
+    const branch = [
+      memoryEntry("m1", validMemory()),
+      vccCompaction("c1", "m1", { report: fullReport }),
+      memoryEntry("m2", { ...validMemory(), currentState: { summary: "Full-report successor" } }),
+      vccCompaction("c2", "m2"),
+    ];
+    expect(resolveLastKnownGoodMemory(branch)?.currentState?.summary)
+      .toBe("Full-report successor");
+    // Only the newest proven compaction wins; the full report does not skip m2.
+    const withoutSuccessor = [
+      memoryEntry("m1", validMemory()),
+      vccCompaction("c1", "m1", { report: fullReport }),
+    ];
+    expect(resolveLastKnownGoodMemory(withoutSuccessor)?.currentState?.summary)
+      .toBe("Approach B is being implemented");
+  });
+
   test("treats a legacy record without a report as success only via semanticCompaction", () => {
     const legacySuccess: any = vccCompaction("c1", "m1");
     delete legacySuccess.details.report;

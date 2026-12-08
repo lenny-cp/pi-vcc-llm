@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { runSemanticCompaction, SEMANTIC_MEMORY_CUSTOM_TYPE, renderPreviousSemanticMemory } from "../src/semantic/memory";
 import type { SemanticMemory } from "../src/semantic/schema";
 import type { SemanticCompactionSettings } from "../src/core/settings";
-import { checkMemory, checkTransition, expectedMemory, scenario, transition, transitionMemory, transitionScenario } from "./support/semantic-quality";
+import { checkMemory, checkTransition, expected, expectedMemory, scenario, transition, transitionMemory, transitionScenario } from "./support/semantic-quality";
 
 const settings: SemanticCompactionSettings = {
   enabled: true, endpoint: "http://localhost/v1/chat/completions",
@@ -14,7 +14,21 @@ const known = new Set(scenario.map(e => e.entryId));
 const branch = scenario.map(e => ({ id: e.entryId, type: "message", message: e.message }));
 const allPass = {
   activeDecision: true, rejectedNotActive: true, validatedFinding: true,
+  activeGoal: true, constraintRetained: true,
   nextAction: true, expectedEvidence: true, evidenceMembership: true,
+};
+const allFail = {
+  activeDecision: false, rejectedNotActive: false, validatedFinding: false,
+  activeGoal: false, constraintRetained: false,
+  nextAction: false, expectedEvidence: false, evidenceMembership: false,
+};
+
+/** The memory block the next pass actually receives as previous memory. */
+const previousMemoryBlock = (request: any): string => {
+  const user = String(request.messages[1].content);
+  const match = user.match(/<previous_memory>\n([\s\S]*?)\n<\/previous_memory>/);
+  if (!match) throw new Error("request carries no previous_memory block");
+  return match[1];
 };
 
 const simulate = (memory: SemanticMemory, previous: unknown[] = [], capture?: (body: any) => void, extraEntries: typeof scenario = []) =>
@@ -57,24 +71,54 @@ describe("synthetic semantic quality oracle", () => {
     expect(renderPreviousSemanticMemory(previous)).toContain("may be outdated");
   });
   test("A5: two successful updates close a completed goal while retaining constraints", async () => {
-    // Update 1: the reference scenario memory above.
+    // Update 1: the reference scenario memory carries an active goal and the
+    // explicit constraint, and passes the labelled oracle.
     const first = await simulate(expectedMemory());
     expect(checkMemory(first.memory, known)).toEqual(allPass);
-    // Update 2: the task transition. Goal closure must stay possible and the
-    // next action must move on, without dropping the active decision or the
-    // rejected alternative. Every labelled assertion is reported.
+    // Handover requirement: the first successful memory reaches the second
+    // pass only through a validly linked compaction checkpoint (the
+    // lifecycle-proven direct-parent relation), exactly as on the host.
+    const linkedFirst = [
+      { id: "memory-1", type: "custom", customType: SEMANTIC_MEMORY_CUSTOM_TYPE, data: first.memory },
+      {
+        id: "compaction-1",
+        type: "compaction",
+        parentId: "memory-1",
+        summary: "deterministic summary",
+        details: {
+          compactor: "pi-vcc",
+          version: 1,
+          report: { schemaVersion: 1, semantic: { status: "success" } },
+          semanticCompaction: { status: "success", durationMs: 5 },
+        },
+      },
+    ];
+    // Update 2: the task transition consumes the linked previous memory. The
+    // actually generated request must carry it over.
     const knownAfterTransition = new Set([...known, ...transitionScenario.map(e => e.entryId)]);
-    const second = await simulate(transitionMemory(), [], undefined, transitionScenario);
+    let transitionRequest: any;
+    const second = await simulate(transitionMemory(), linkedFirst, body => { transitionRequest = body; }, transitionScenario);
+    const previousBlock = previousMemoryBlock(transitionRequest);
+    expect(previousBlock).toContain(expected.decision);
+    expect(previousBlock).toContain(expected.goal);
+    expect(previousBlock).toContain(expected.constraint);
+    expect(previousBlock).toContain(expected.rejected);
+    // Goal closure stays possible and the next action moves on, without
+    // dropping the active decision, the constraint or the rejected
+    // alternative. Every labelled assertion is reported.
     const report = checkTransition(second.memory, knownAfterTransition);
     console.log(JSON.stringify({ oracle: "A5-transition", assertions: report }));
     expect(report.completedGoalClosed).toBe(true);
     expect(report.nextActionAdvanced).toBe(true);
     expect(report.activeDecisionRetained).toBe(true);
+    expect(report.constraintRetained).toBe(true);
     expect(report.rejectedRetained).toBe(true);
     expect(report.evidenceMembership).toBe(true);
-    // Closure remains possible downstream: the next pass renders completed
-    // goals once and then drops them, so they cannot accumulate.
-    const linked = [
+    // Closure remains possible downstream: at the FOLLOWING compaction the
+    // closed goal must not accumulate again. The second memory is linked the
+    // same lifecycle-proven way, and the next request's previous-memory block
+    // is checked directly (not just the rendered stale form).
+    const linkedSecond = [
       { id: "memory-2", type: "custom", customType: SEMANTIC_MEMORY_CUSTOM_TYPE, data: second.memory },
       {
         id: "compaction-2",
@@ -89,8 +133,16 @@ describe("synthetic semantic quality oracle", () => {
         },
       },
     ];
-    const { renderPreviousSemanticMemory } = await import("../src/semantic/memory");
-    const stale = renderPreviousSemanticMemory(linked);
+    let nextRequest: any;
+    await simulate(transitionMemory(), linkedSecond, body => { nextRequest = body; });
+    const nextBlock = previousMemoryBlock(nextRequest);
+    expect(nextBlock).not.toContain(transition.closedGoal);
+    // Retention is unaffected by the closure: the active decision, the
+    // constraint and the rejected alternative still travel forward.
+    expect(nextBlock).toContain(expected.decision);
+    expect(nextBlock).toContain(expected.constraint);
+    expect(nextBlock).toContain(expected.rejected);
+    const stale = renderPreviousSemanticMemory(linkedSecond);
     expect(stale).toContain(transitionMemory().currentState!.nextAction);
     expect(stale).not.toContain(transition.closedGoal);
   });
@@ -98,11 +150,10 @@ describe("synthetic semantic quality oracle", () => {
     const wrong = expectedMemory();
     wrong.decisions = [{ id: "wrong", decision: "Use adapter A", status: "active", evidenceEntryIds: ["u1"] }];
     wrong.findings = [];
+    wrong.goals = [];
+    wrong.preferences = [];
     wrong.currentState = { summary: "Incorrect result", nextAction: "Ship now", evidenceEntryIds: ["foreign-branch"] };
-    expect(checkMemory(wrong, known)).toEqual({
-      activeDecision: false, rejectedNotActive: false, validatedFinding: false,
-      nextAction: false, expectedEvidence: false, evidenceMembership: false,
-    });
+    expect(checkMemory(wrong, known)).toEqual(allFail);
   });
   test("normalization removes invented and foreign evidence IDs but cannot restore omitted facts", async () => {
     const wrong = expectedMemory();

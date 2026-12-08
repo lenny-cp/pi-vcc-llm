@@ -180,16 +180,29 @@ const parseStoredMemoryEntry = (data: unknown): SemanticMemory | null => {
 };
 
 /** True only for a persisted VCC compaction that proves a successful semantic
- * memory (E03-A3): a compatible report v1 is authoritative; a legacy record
- * without a report only counts its semanticCompaction success. A report of an
- * unknown/incompatible version fails closed and never infers fresh memory;
- * older ancestors stay eligible. No inference from timestamps. */
+ * memory (E03-A3). A report that is PRESENT is authoritative: its relevant
+ * fields (schemaVersion, compactor, semantic outcome) must be compatible and
+ * internally consistent, and any malformed, unknown-version or contradictory
+ * report fails closed. The legacy `semanticCompaction` fallback applies ONLY
+ * when the record genuinely carries no report at all; a malformed report must
+ * never fall back to the legacy field. Older eligible ancestors stay
+ * eligible. No inference from timestamps. */
 const provenSemanticSuccess = (entry: Record<string, any>): boolean => {
   const details = (entry.details ?? {}) as Record<string, any>;
-  const report = details.report;
-  if (report && typeof report === "object") {
+  if (details.report !== undefined) {
+    const report = details.report;
+    if (typeof report !== "object" || report === null || Array.isArray(report)) return false;
     if (report.schemaVersion !== 1) return false;
-    return (report.semantic as Record<string, any> | undefined)?.status === "success";
+    // Consistency: a report from another compactor is not a VCC success.
+    if (report.compactor !== undefined && report.compactor !== "pi-vcc") return false;
+    const semantic = report.semantic;
+    if (typeof semantic !== "object" || semantic === null) return false;
+    if (semantic.status !== "success") return false;
+    // Consistency: a success outcome never carries stale/none memory or a
+    // failure code; a contradictory report fails closed instead of guessing.
+    if (semantic.memory !== undefined && semantic.memory !== "fresh") return false;
+    if (semantic.failureCode !== undefined && semantic.failureCode !== null) return false;
+    return true;
   }
   return details.semanticCompaction?.status === "success";
 };
