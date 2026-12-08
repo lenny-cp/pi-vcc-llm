@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { statSync, writeFileSync } from "fs";
 import { resolve } from "path";
-import { compile, type CompileInput } from "../core/summarize";
+import { compile, SEPARATOR, type CompileInput } from "../core/summarize";
 import {
   CODEX_CONTEXT_OVERFLOW_COMPACT_INSTRUCTION,
   CODEX_OUTPUT_LIMIT_COMPACT_INSTRUCTION,
@@ -10,7 +10,16 @@ import {
   isCodexContextOverflowPending,
   isCodexOutputLimitError,
 } from "../core/codex-output-limit";
-import { loadSettings, resolveSemanticEndpoint, type PiVccSettings } from "../core/settings";
+import { loadSettings, getModelThreshold, resolveSemanticEndpoint, type PiVccSettings } from "../core/settings";
+import { resolveContextBudget } from "../core/context-budget";
+import {
+  buildCompactionReport,
+  buildSemanticAttempts,
+  type SemanticAttemptV1,
+  type SummaryBudgetV1,
+  type TriggerHint,
+} from "../core/compaction-report";
+import { applySummaryBudget } from "../core/summary-budget";
 import { triggerInvisibleContinue } from "../core/invisible-continue";
 import { isProactiveTriggerActive } from "./proactive-threshold";
 import { countPiVccCompactionsFromSession, ordinalSuffix } from "../core/compaction-count";
@@ -20,6 +29,7 @@ import {
   SemanticCompactionError,
   renderPreviousSemanticMemory,
   runSemanticCompaction,
+  semanticAttemptObservations,
   semanticFailureCode,
   stripSemanticSummary,
 } from "../semantic/memory";
@@ -624,6 +634,18 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
     const maxKeptTokens = contextWindow > 0
       ? Math.max(2048, contextWindow - outputReserve - overhead)
       : keepRecentTokens;
+    // Advisory comparison against the current cut policy. Neither the 4K
+    // candidate margin nor the recommendation is applied to runtime settings.
+    const budgetPlan = resolveContextBudget({
+      contextWindow: ctx?.model?.contextWindow,
+      maxOutputTokens: ctx?.model?.maxTokens,
+      threshold: getModelThreshold(settings, ctx?.model),
+      requestedKeepRecentTokens: keepRecentTokens,
+      overheadTokensEstimate: contextWindow > 0 ? overhead : undefined,
+      safetyMarginTokens: 4096,
+      semanticMaxOutputTokens: settings.semanticCompaction.enabled
+        ? settings.semanticCompaction.maxOutputTokens : undefined,
+    });
     const ownCut = buildOwnCut(branchEntries as any[], {
       maxKeptTokens,
       targetKeptTokens: keepRecentTokens,
@@ -754,6 +776,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
     const details: PiVccCompactionDetails = {
       compactor: "pi-vcc",
       version: 1,
+      budgetPlan,
       sections,
       sourceMessageCount: agentMessages.length,
       previousSummaryUsed: Boolean(preparation.previousSummary),
@@ -780,16 +803,78 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
     // discarded by the runner's short-circuit.
     (event as any)._piVccOverriding = true;
 
-    const baseResult = {
+    // Snapshot the actual legacy cut inputs and stats before the async pass.
+    // The pending VCC flag is a hint, not proof of Pi's native trigger reason.
+    const triggerHint: TriggerHint = isPiVcc ? "explicit-vcc"
+      : isCodexOutputLimitCompaction ? "codex-output-limit"
+      : isCodexContextOverflowCompaction ? "codex-context-overflow"
+      : lastCompactWasProactive ? "vcc-request-pending" : "unspecified";
+    const reportInputs = {
+      triggerHint,
+      contextWindow: budgetPlan.contextWindow,
+      maxOutputTokens: budgetPlan.maxOutputTokens,
+      tokensBefore: preparation.tokensBefore,
+      sourceMessageCount: agentMessages.length,
+      retainedMessageCount: lastStats.kept,
+      retainedTokensEstimate: lastStats.keptTokensEst,
+      maxKeptTokens,
+      requestedKeepRecentTokens: keepRecentTokens,
+      compactAll: ownCut.compactAll,
+    };
+    const finish = (
+      finalSummary: string,
+      semanticCompaction?: PiVccCompactionDetails["semanticCompaction"],
+      staleMemory = false,
+      semanticAttempts?: ReturnType<typeof buildSemanticAttempts>,
+      summaryBudget?: SummaryBudgetV1,
+    ) => ({
       compaction: {
-        summary,
-        details,
+        summary: finalSummary,
+        details: {
+          ...details,
+          ...(semanticCompaction ? { semanticCompaction } : {}),
+          report: buildCompactionReport({
+            ...reportInputs,
+            summaryChars: finalSummary.length,
+            semantic: semanticCompaction,
+            staleMemory,
+            semanticAttempts,
+            summaryBudget,
+          }),
+        },
         tokensBefore: preparation.tokensBefore,
         firstKeptEntryId,
       },
+    });
+
+    // E03-D: the summary budget is a rendering policy only — it never changes
+    // the cut, the memory lifecycle or the persisted semantic record, and it
+    // leaves recall over the unchanged session JSONL intact. With the policy
+    // disabled this composes exactly the pre-D summaries and emits no report
+    // extension, so existing output stays byte-for-byte unchanged.
+    const composeSummary = (
+      semanticSection: string | null,
+    ): { finalSummary: string; summaryBudget?: SummaryBudgetV1 } => {
+      if (!settings.summaryBudget.enabled) {
+        return {
+          finalSummary: semanticSection === null
+            ? summary
+            : `${semanticSection}${SEPARATOR}${summary}`,
+        };
+      }
+      const { summary: finalSummary, budget } = applySummaryBudget({
+        deterministicSummary: summary,
+        semanticSection,
+        maxChars: settings.summaryBudget.maxChars,
+        semanticMaxChars: settings.summaryBudget.semanticMaxChars,
+      });
+      return { finalSummary, summaryBudget: budget };
     };
 
-    if (!settings.semanticCompaction.enabled) return baseResult;
+    if (!settings.semanticCompaction.enabled) {
+      const composed = composeSummary(null);
+      return finish(composed.finalSummary, undefined, false, undefined, composed.summaryBudget);
+    }
 
     const entryIdByMessage = new Map<unknown, string>();
     for (const entry of branchEntries as any[]) {
@@ -809,50 +894,59 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
 
     const semanticStartedAt = Date.now();
     const semanticModel = (ctx as any)?.model?.id ?? settings.semanticCompaction.model;
-    return runSemanticCompaction({
-      settings: {
-        ...settings.semanticCompaction,
-        endpoint: resolveSemanticEndpoint(settings.semanticCompaction, (ctx as any)?.model),
-      },
-      model: semanticModel,
-      branchEntries: branchEntries as any[],
-      sources: semanticSources,
-      signal: (event as any).signal,
-    }).then(({ memory, rendered, schemaIssue }) => {
+    const runSemanticPass = async () => {
+      const endpoint = resolveSemanticEndpoint(settings.semanticCompaction, (ctx as any)?.model);
+      if (endpoint === undefined) throw new SemanticCompactionError("endpoint-policy");
+      return runSemanticCompaction({
+        settings: { ...settings.semanticCompaction, endpoint },
+        model: semanticModel,
+        branchEntries: branchEntries as any[],
+        sources: semanticSources,
+        signal: (event as any).signal,
+      });
+    };
+    // E03-C2: observations of dispatched attempts, kept separately so the
+    // abort/persistence window after a valid candidate can still be reported.
+    let observedAttempts: SemanticAttemptV1[] = [];
+    return runSemanticPass().then((pass) => {
+      const { memory, rendered, schemaIssue } = pass;
+      observedAttempts = pass.attempts;
+      // E03-A4: the append below is preparation, not an atomic commit with
+      // Pi's checkpoint. Re-check the parent abort signal so a cancellation
+      // that arrived during the semantic request cannot append an uncommitted
+      // candidate. If an abort still lands between this append and Pi's
+      // appendCompaction, the candidate stays an orphan and the
+      // last-known-good resolver never selects it (no LKG from timestamps).
+      // runSemanticCompaction already rejected empty candidates (E03-A1), so
+      // a success outcome here always has renderable content; legacy readers
+      // keep supporting the historical "empty" status, but new outcomes never
+      // emit it.
+      if ((event as any).signal?.aborted) throw new SemanticCompactionError("aborted");
       try {
         pi.appendEntry(SEMANTIC_MEMORY_CUSTOM_TYPE, memory);
       } catch {
         throw new SemanticCompactionError("persistence");
       }
       const semanticCompaction = {
-        status: rendered ? "success" as const : "empty" as const,
+        status: "success" as const,
         model: semanticModel,
         ...(schemaIssue ? { schemaIssue } : {}),
         durationMs: Date.now() - semanticStartedAt,
       };
-      if (!rendered) {
-        return {
-          compaction: {
-            ...baseResult.compaction,
-            details: {
-              ...details,
-              semanticCompaction,
-            },
-          },
-        };
-      }
-      return {
-        compaction: {
-          ...baseResult.compaction,
-          summary: `${rendered}\n\n---\n\n${summary}`,
-          details: {
-            ...details,
-            semanticCompaction,
-          },
-        },
-      };
+      const composed = composeSummary(rendered);
+      return finish(composed.finalSummary, semanticCompaction, false,
+        buildSemanticAttempts(observedAttempts, "accepted-for-commit"), composed.summaryBudget);
     }).catch((error: unknown) => {
       const failureCode = semanticFailureCode(error);
+      // Disposition describes the hook outcome only (C2): a valid candidate
+      // whose append failed is persistence-failed, an unappended or rejected
+      // candidate with dispatches is rejected, and pre-dispatch exits are no-candidate.
+      const attempts = observedAttempts.length > 0 ? observedAttempts : semanticAttemptObservations(error);
+      const disposition = failureCode === "persistence"
+        ? "persistence-failed" as const
+        : attempts.length === 0
+          ? "no-candidate" as const
+          : "rejected" as const;
       const previous = renderPreviousSemanticMemory(branchEntries as any[]);
       try {
         ctx?.ui?.notify?.(
@@ -860,24 +954,16 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
           "warning",
         );
       } catch {}
-      return {
-        compaction: {
-          ...baseResult.compaction,
-          ...(previous ? { summary: `${previous}\n\n---\n\n${summary}` } : {}),
-          details: {
-            ...details,
-            semanticCompaction: {
-              status: "failed" as const,
-              model: semanticModel,
-              failureCode,
-              ...(error instanceof SemanticCompactionError && error.schemaIssue
-                ? { schemaIssue: error.schemaIssue }
-                : {}),
-              durationMs: Date.now() - semanticStartedAt,
-            },
-          },
-        },
-      };
+      const composed = composeSummary(previous || null);
+      return finish(composed.finalSummary, {
+        status: "failed",
+        model: semanticModel,
+        failureCode,
+        ...(error instanceof SemanticCompactionError && error.schemaIssue
+          ? { schemaIssue: error.schemaIssue }
+          : {}),
+        durationMs: Date.now() - semanticStartedAt,
+      }, Boolean(previous), buildSemanticAttempts(attempts, disposition), composed.summaryBudget);
     });
   });
 

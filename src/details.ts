@@ -1,3 +1,6 @@
+import type { ContextBudgetPlan } from "./core/context-budget";
+import type { CompactionReportV1 } from "./core/compaction-report";
+
 export interface PiVccCompactionDetails {
   compactor: "pi-vcc";
   version: number;
@@ -6,8 +9,12 @@ export interface PiVccCompactionDetails {
   previousSummaryUsed: boolean;
   /** Entry IDs [firstSummarizedId, lastSummarizedId] that this compaction summarized */
   messageRange?: [string, string];
-  /** Summarized-to-summary token ratio (rounded) */
+  /** @deprecated Legacy tokensBefore/sourceMessageCount; NOT a compression ratio. */
   compressionRatio?: number;
+  /** Advisory budget calculation, not the actual cut policy or physical cache measurement. */
+  budgetPlan?: ContextBudgetPlan;
+  /** Content-free prepared outcome. The containing session entry proves persistence. */
+  report?: CompactionReportV1;
   /** ISO-8601 timestamp of when this compaction ran */
   timestamp?: string;
   /** Token count before compaction */
@@ -16,7 +23,10 @@ export interface PiVccCompactionDetails {
   keptCount?: number;
   /** Estimated token count of kept tail */
   keptTokensEst?: number;
-  /** Outcome of the optional semantic memory pass. */
+  /** Outcome of the optional semantic memory pass. "empty" is legacy only:
+   * since E03-A, empty candidates are rejected before append (report status
+   * "failed", failureCode "empty-candidate"); the status remains in the type
+   * so historical readers keep supporting it. */
   semanticCompaction?: {
     status: "success" | "empty" | "failed";
     model?: string;

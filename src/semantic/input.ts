@@ -126,13 +126,15 @@ const candidatesOf = (
         candidates.push({
           entryId: source.entryId,
           role: "tool",
-          text: errorText
-            ? `Tool result: ${name} failed: ${errorText}`
-            : `Tool result: ${name} completed successfully`,
+          text: message.isError === true
+            ? `Tool result: ${name} failed${errorText ? `: ${errorText}` : ""}`
+            : message.isError === false
+              ? `Tool result: ${name} completed successfully`
+              : `Tool result: ${name} status unknown`,
           order: order++,
         });
       }
-      if (includeToolOutput && !message.isError && output) {
+      if (includeToolOutput && message.isError === false && output) {
         candidates.push({
           entryId: source.entryId,
           role: "tool_output",

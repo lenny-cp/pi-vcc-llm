@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
   SemanticClientError,
+  MAX_SEMANTIC_RESPONSE_BYTES,
   httpFetch,
   requestSemanticCompletion,
 } from "../src/semantic/client";
@@ -22,13 +23,14 @@ const settings: SemanticCompactionSettings = {
   maxThinkingChars: 0,
   maxToolOutputChars: 0,
   failureMode: "vcc-only",
+  maxAttempts: 1,
 };
 const prompts = { system: "system", user: "user" };
 
 describe("OpenAI-compatible semantic client", () => {
   test("sends chat completions parameters and optional bearer auth", async () => {
     let captured: { url?: string; init?: RequestInit } = {};
-    const content = await requestSemanticCompletion({
+    const { content } = await requestSemanticCompletion({
       settings,
       model: "active-model",
       prompts,
@@ -62,6 +64,32 @@ describe("OpenAI-compatible semantic client", () => {
       { role: "system", content: "system" },
       { role: "user", content: "user" },
     ]);
+  });
+
+  test("disables Qwen4 reasoning without changing other models", async () => {
+    for (const [model, disableThinking, expectedEffort] of [
+      ["qwen4-35b-a3b", true, "off"],
+      ["qwen4-35b-a3b", false, undefined],
+      ["other-model", true, undefined],
+      ["other-model", false, undefined],
+    ] as const) {
+      let body: any;
+      await requestSemanticCompletion({
+        settings: { ...settings, disableThinking },
+        model,
+        prompts,
+        fetchImpl: async (_url, init) => {
+          body = JSON.parse(String(init.body));
+          return new Response(JSON.stringify({
+            choices: [{ message: { content: "{}" } }],
+          }), { status: 200 });
+        },
+      });
+      expect(body.reasoning_effort).toBe(expectedEffort);
+      expect(body.chat_template_kwargs).toEqual(
+        disableThinking ? { enable_thinking: false } : undefined,
+      );
+    }
   });
 
   test("falls back to the legacy configured model for direct callers", async () => {
@@ -173,6 +201,70 @@ describe("httpFetch", () => {
     } finally {
       server.closeAllConnections();
       server.close();
+    }
+  });
+});
+
+
+describe("semantic HTTP failure containment", () => {
+  test("bodyless statuses resolve or fail normally rather than throwing from response callbacks", async () => {
+    const server = createServer((req, res) => {
+      req.resume();
+      const status = Number(req.url?.slice(1));
+      res.writeHead(status);
+      res.end();
+    });
+    await new Promise<void>(ok => server.listen(0, "127.0.0.1", ok));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      for (const status of [204, 205, 304]) {
+        const response = await httpFetch(`${base}/${status}`, { method: "POST", body: "{}" });
+        expect(response.status).toBe(status);
+        expect(await response.text()).toBe("");
+        await expect(requestSemanticCompletion({
+          settings: { ...settings, endpoint: `${base}/${status}`, timeoutMs: 2000 }, prompts,
+        })).rejects.toMatchObject({ code: status === 304 ? "http" : "empty-response" });
+      }
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>(ok => server.close(() => ok()));
+    }
+  });
+
+  test("oversized chunked response fails with bounded buffer, no body leakage", async () => {
+    const server = createServer((req, res) => {
+      req.resume();
+      res.writeHead(200, { "content-type": "application/json" });
+      res.write(Buffer.alloc(MAX_SEMANTIC_RESPONSE_BYTES, 120));
+      res.end("overflow");
+    });
+    await new Promise<void>(ok => server.listen(0, "127.0.0.1", ok));
+    try {
+      await expect(requestSemanticCompletion({
+        settings: { ...settings, endpoint: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, timeoutMs: 2000 },
+        prompts,
+      })).rejects.toMatchObject({ code: "response-too-large" });
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>(ok => server.close(() => ok()));
+    }
+  });
+
+  test("interrupted response is rejected rather than waiting for the entire timeout", async () => {
+    const server = createServer((req, res) => {
+      req.resume();
+      res.writeHead(200, { "content-length": 1000 });
+      res.write("partial", () => res.destroy());
+    });
+    await new Promise<void>(ok => server.listen(0, "127.0.0.1", ok));
+    try {
+      await expect(requestSemanticCompletion({
+        settings: { ...settings, endpoint: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, timeoutMs: 2000 },
+        prompts,
+      })).rejects.toMatchObject({ code: "network" });
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>(ok => server.close(() => ok()));
     }
   });
 });

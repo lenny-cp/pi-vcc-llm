@@ -32,7 +32,8 @@ beforeAll(async () => {
     req.on("data", (chunk) => { raw += chunk; });
     req.on("end", () => {
       requests++;
-      res.end(JSON.stringify(respond(JSON.parse(raw))));
+      const body = respond(JSON.parse(raw));
+    res.end(JSON.stringify(body));
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -57,7 +58,7 @@ const messages = () => [
   { id: "u3", type: "message", message: { role: "user", content: "Continue." } },
 ];
 
-const event = (branchEntries = messages(), previousSummary?: string) => ({
+const event = (branchEntries = messages(), previousSummary?: string, signal?: AbortSignal) => ({
   type: "session_before_compact",
   customInstructions: PI_VCC_COMPACT_INSTRUCTION,
   branchEntries,
@@ -66,10 +67,31 @@ const event = (branchEntries = messages(), previousSummary?: string) => ({
     fileOps: { read: [], written: [], edited: [] },
     tokensBefore: 1000,
   },
-  signal: new AbortController().signal,
+  signal: signal ?? new AbortController().signal,
 });
 
-const createMock = (options?: { appendThrows?: boolean }) => {
+// Lifecycle-verified fixture: a persisted VCC compaction claims its semantic
+// memory entry as the direct parent, which is the only proven Last-Known-Good
+// link since E03-A. An unlinked custom entry is an orphan candidate.
+const linkedMemoryBranch = (data: unknown = semanticResponse) => [
+  ...messages().slice(0, 2),
+  { id: "semantic-1", type: "custom", customType: SEMANTIC_MEMORY_CUSTOM_TYPE, data },
+  {
+    id: "compaction-1",
+    type: "compaction",
+    parentId: "semantic-1",
+    summary: "deterministic summary",
+    details: {
+      compactor: "pi-vcc",
+      version: 1,
+      report: { schemaVersion: 1, semantic: { status: "success" } },
+      semanticCompaction: { status: "success", durationMs: 5 },
+    },
+  },
+  ...messages().slice(2),
+];
+
+const createMock = (options?: { appendThrows?: boolean; model?: Record<string, unknown> }) => {
   let handler: ((event: any, ctx: any) => any) | undefined;
   const appended: Array<{ customType: string; data: unknown }> = [];
   const notifications: Array<{ message: string; level: string }> = [];
@@ -88,6 +110,7 @@ const createMock = (options?: { appendThrows?: boolean }) => {
       id: "active-test-model",
       contextWindow: 100000,
       maxTokens: 10000,
+      ...options?.model,
     },
     ui: {
       notify: (message: string, level: string) => notifications.push({ message, level }),
@@ -141,6 +164,51 @@ describe("semantic compaction hook integration", () => {
     expect(result.compaction.summary).not.toContain(SEMANTIC_SUMMARY_MARKER);
     expect(requests).toBe(0);
     expect(mock.appended).toHaveLength(0);
+    expect(result.compaction.details.report).toMatchObject({
+      schemaVersion: 1, stage: "prepared", mode: "deterministic",
+      triggerHint: "explicit-vcc", tokensBefore: 1000, tokensAfter: null,
+      summaryChars: result.compaction.summary.length,
+      semantic: { status: "disabled", memory: "none", httpRequests: 0 },
+    });
+  });
+
+  test("invalid managed route performs no HTTP request and preserves deterministic summary", async () => {
+    writeConfig({ enabled: true });
+    respond = reply(JSON.stringify(semanticResponse));
+    const mock = createMock({ model: {
+      provider: "local-inference-manager",
+      api: "openai-completions",
+      baseUrl: "http://host.microsandbox.internal:9876/v1",
+    } });
+    const result = await mock.invoke();
+    expect(requests).toBe(0);
+    expect(mock.appended).toHaveLength(0);
+    expect(result.compaction.summary).not.toContain(SEMANTIC_SUMMARY_MARKER);
+    expect(result.compaction.summary.length).toBeGreaterThan(0);
+    expect(result.compaction.details.semanticCompaction).toMatchObject({
+      status: "failed",
+      model: "active-test-model",
+      failureCode: "endpoint-policy",
+    });
+  });
+
+  test("invalid managed route keeps previous memory without contacting fallback", async () => {
+    writeConfig({ enabled: true });
+    respond = reply(JSON.stringify(semanticResponse));
+    const mock = createMock({ model: {
+      provider: "local-inference-manager",
+      api: "openai-completions",
+      baseUrl: "https://example.invalid/v1",
+    } });
+    const result = await mock.invoke(event(linkedMemoryBranch()));
+    expect(requests).toBe(0);
+    expect(mock.appended).toHaveLength(0);
+    expect(result.compaction.summary).toContain("may be outdated");
+    expect(result.compaction.summary).toContain("[active] Decision: Use approach B");
+    expect(result.compaction.details.semanticCompaction.failureCode).toBe("endpoint-policy");
+    expect(result.compaction.details.report.semantic).toMatchObject({
+      status: "failed", failureCode: "endpoint-policy", memory: "stale", httpRequests: 0,
+    });
   });
 
   test("appends validated B-active memory and deterministic Markdown", async () => {
@@ -167,6 +235,11 @@ describe("semantic compaction hook integration", () => {
     expect(mock.appended).toHaveLength(1);
     expect(mock.appended[0].customType).toBe(SEMANTIC_MEMORY_CUSTOM_TYPE);
     expect((mock.appended[0].data as any).decisions[0].status).toBe("active");
+    expect(result.compaction.details.report).toMatchObject({
+      mode: "hybrid", summaryChars: result.compaction.summary.length, tokensAfter: null,
+      semantic: { status: "success", memory: "fresh", httpRequests: null, schemaRepair: false },
+    });
+    expect(JSON.stringify(result.compaction.details.report)).not.toContain("Use approach B");
     expect(result.compaction.details.semanticCompaction).toMatchObject({
       status: "success",
       model: "active-test-model",
@@ -196,11 +269,7 @@ describe("semantic compaction hook integration", () => {
     writeConfig({ enabled: true });
     respond = reply("SECRET invalid markdown");
     const mock = createMock();
-    const branch = [
-      ...messages(),
-      { id: "semantic-1", type: "custom", customType: SEMANTIC_MEMORY_CUSTOM_TYPE, data: semanticResponse },
-    ];
-    const result = await mock.invoke(event(branch));
+    const result = await mock.invoke(event(linkedMemoryBranch()));
     expect(result.compaction.summary.startsWith(SEMANTIC_SUMMARY_MARKER)).toBe(true);
     expect(result.compaction.summary).toContain("may be outdated");
     expect(result.compaction.summary).toContain("[active] Decision: Use approach B");
@@ -228,17 +297,8 @@ describe("semantic compaction hook integration", () => {
     const priorState = first.appended[0].data;
 
     const second = createMock();
-    const branch = [
-      ...messages(),
-      {
-        id: "semantic-1",
-        type: "custom",
-        customType: SEMANTIC_MEMORY_CUSTOM_TYPE,
-        data: priorState,
-      },
-    ];
     const secondResult = await second.invoke(event(
-      branch,
+      linkedMemoryBranch(priorState),
       firstResult.compaction.summary,
     ));
     expect(
@@ -255,5 +315,87 @@ describe("semantic compaction hook integration", () => {
     const coreEvent = { ...event(), customInstructions: undefined };
     expect(mock.invoke(coreEvent)).toBeUndefined();
     expect(mock.appended).toHaveLength(0);
+  });
+});
+
+
+describe("semantic transport failure retains operational memory", () => {
+  test("oversized completion falls back without persisting replacement state", async () => {
+    writeConfig({ enabled: true });
+    respond = reply("x".repeat(4 * 1024 * 1024));
+    const mock = createMock();
+    const result = await mock.invoke(event(linkedMemoryBranch()));
+    expect(requests).toBe(1);
+    expect(mock.appended).toHaveLength(0);
+    expect(result.compaction.summary).toContain("may be outdated");
+    expect(result.compaction.details.report.semantic).toMatchObject({
+      status: "failed", failureCode: "response-too-large", memory: "stale", httpRequests: null,
+    });
+  });
+});
+
+describe("E03-A hook-level integrity (empty candidate, abort, orphans)", () => {
+  test("empty repaired candidate is rejected as empty-candidate and never appended", async () => {
+    // E02-C02 at the hook boundary: HTTP 200 with content that repairs to an
+    // empty object. The pass must fail with empty-candidate, keep the Last
+    // Known Good memory (marked stale) and never emit the legacy "empty" status.
+    writeConfig({ enabled: true });
+    respond = reply("{}");
+    const mock = createMock();
+    const result = await mock.invoke(event(linkedMemoryBranch()));
+    expect(requests).toBe(1);
+    expect(mock.appended).toHaveLength(0);
+    // The retained Last Known Good memory renders with the semantic marker
+    // but marked stale; the rejected candidate contributes nothing new.
+    expect(result.compaction.summary).toContain(SEMANTIC_SUMMARY_MARKER);
+    expect(result.compaction.summary).toContain("may be outdated");
+    expect(result.compaction.summary).toContain("[active] Decision: Use approach B");
+    expect(result.compaction.details.semanticCompaction).toMatchObject({
+      status: "failed", failureCode: "empty-candidate",
+    });
+    expect(result.compaction.details.report.semantic).toMatchObject({
+      status: "failed", failureCode: "empty-candidate", memory: "stale", httpRequests: null,
+    });
+    expect(mock.notifications[0].message).toContain("(empty-candidate)");
+  });
+
+  test("abort during the semantic request appends no orphan candidate", async () => {
+    // The candidate must not reach persistence once cancellation lands; the
+    // Last Known Good memory stays intact and is rendered as stale.
+    writeConfig({ enabled: true });
+    const controller = new AbortController();
+    respond = () => {
+      controller.abort();
+      return reply(JSON.stringify(semanticResponse))();
+    };
+    const mock = createMock();
+    const result = await mock.invoke(event(linkedMemoryBranch(), undefined, controller.signal));
+    expect(mock.appended).toHaveLength(0);
+    expect(result.compaction.summary).toContain("may be outdated");
+    expect(result.compaction.summary).toContain("[active] Decision: Use approach B");
+    expect(result.compaction.details.semanticCompaction).toMatchObject({
+      status: "failed", failureCode: "aborted",
+    });
+  });
+
+  test("an orphan custom entry is never rendered as previous memory", async () => {
+    // Pre-E03-A data can contain a memory that no committed compaction
+    // claims (e.g. a crashed run appended it). Such an orphan must not leak
+    // into stale rendering or the semantic request.
+    writeConfig({ enabled: true });
+    respond = reply("SECRET invalid markdown");
+    const mock = createMock();
+    const result = await mock.invoke(event([
+      ...messages(),
+      { id: "orphan", type: "custom", customType: SEMANTIC_MEMORY_CUSTOM_TYPE, data: semanticResponse },
+    ]));
+    expect(mock.appended).toHaveLength(0);
+    expect(result.compaction.summary).not.toContain("may be outdated");
+    // The deterministic summary quotes raw turns; the semantic rendering
+    // format must not appear for an unproven orphan memory.
+    expect(result.compaction.summary).not.toContain("[active] Decision");
+    expect(result.compaction.details.report.semantic).toMatchObject({
+      status: "failed", memory: "none",
+    });
   });
 });

@@ -1,0 +1,809 @@
+{
+  "contract": "docs/lim-evaluation-contract.md",
+  "contractRevision": 1,
+  "cases": [
+    {
+      "name": "retry-then-accepted",
+      "category": "valid",
+      "extensionMode": "object",
+      "extension": {
+        "schemaVersion": 1,
+        "requestCount": 2,
+        "attempts": [
+          {
+            "ordinal": 1,
+            "durationMs": 41,
+            "outcome": "request-failed",
+            "failureCode": "http",
+            "httpStatus": 502,
+            "providerErrorCode": "structured_output_failed",
+            "finishReason": null,
+            "schemaRepair": null,
+            "usage": { "promptTokens": null, "completionTokens": null, "totalTokens": null }
+          },
+          {
+            "ordinal": 2,
+            "durationMs": 903,
+            "outcome": "candidate-valid",
+            "failureCode": null,
+            "httpStatus": 200,
+            "providerErrorCode": null,
+            "finishReason": "stop",
+            "schemaRepair": false,
+            "usage": { "promptTokens": 4337, "completionTokens": 512, "totalTokens": 4849 }
+          }
+        ],
+        "candidateDisposition": "accepted-for-commit",
+        "usageComplete": false
+      },
+      "report": {
+        "semantic": { "status": "success" },
+        "semanticAttempts": {
+          "schemaVersion": 1,
+          "requestCount": 2,
+          "attempts": [
+            {
+              "ordinal": 1,
+              "durationMs": 41,
+              "outcome": "request-failed",
+              "failureCode": "http",
+              "httpStatus": 502,
+              "providerErrorCode": "structured_output_failed",
+              "finishReason": null,
+              "schemaRepair": null,
+              "usage": { "promptTokens": null, "completionTokens": null, "totalTokens": null }
+            },
+            {
+              "ordinal": 2,
+              "durationMs": 903,
+              "outcome": "candidate-valid",
+              "failureCode": null,
+              "httpStatus": 200,
+              "providerErrorCode": null,
+              "finishReason": "stop",
+              "schemaRepair": false,
+              "usage": { "promptTokens": 4337, "completionTokens": 512, "totalTokens": 4849 }
+            }
+          ],
+          "candidateDisposition": "accepted-for-commit",
+          "usageComplete": false
+        }
+      },
+      "expectedExtensionStatus": "valid",
+      "expectedCrossField": "consistent"
+    },
+    {
+      "name": "zero-request-no-candidate",
+      "category": "valid",
+      "extensionMode": "object",
+      "extension": {
+        "schemaVersion": 1,
+        "requestCount": 0,
+        "attempts": [],
+        "candidateDisposition": "no-candidate",
+        "usageComplete": true
+      },
+      "report": {
+        "semantic": { "status": "failed", "failureCode": "endpoint-policy" },
+        "semanticAttempts": {
+          "schemaVersion": 1,
+          "requestCount": 0,
+          "attempts": [],
+          "candidateDisposition": "no-candidate",
+          "usageComplete": true
+        }
+      },
+      "expectedExtensionStatus": "valid",
+      "expectedCrossField": "not-applicable"
+    },
+    {
+      "name": "legacy-report-without-extension",
+      "category": "missing",
+      "extensionMode": "absent",
+      "report": {
+        "semantic": { "status": "success" }
+      },
+      "expectedExtensionStatus": "missing",
+      "expectedCrossField": "not-applicable"
+    },
+    {
+      "name": "explicit-null-extension",
+      "category": "malformed",
+      "extensionMode": "null",
+      "report": {
+        "semantic": { "status": "success" },
+        "semanticAttempts": null
+      },
+      "expectedExtensionStatus": "malformed",
+      "expectedCrossField": "not-applicable"
+    },
+    {
+      "name": "unknown-version-2",
+      "category": "unknown-version",
+      "extensionMode": "object",
+      "extension": {
+        "schemaVersion": 2,
+        "requestCount": 0,
+        "attempts": [],
+        "candidateDisposition": "no-candidate",
+        "usageComplete": true
+      },
+      "report": {
+        "semantic": { "status": "failed", "failureCode": "endpoint-policy" },
+        "semanticAttempts": {
+          "schemaVersion": 2,
+          "requestCount": 0,
+          "attempts": [],
+          "candidateDisposition": "no-candidate",
+          "usageComplete": true
+        }
+      },
+      "expectedExtensionStatus": "unknown-version",
+      "expectedCrossField": "not-applicable"
+    },
+    {
+      "name": "unknown-version-7",
+      "category": "unknown-version",
+      "extensionMode": "object",
+      "extension": {
+        "schemaVersion": 7,
+        "requestCount": 0,
+        "attempts": [],
+        "candidateDisposition": "no-candidate",
+        "usageComplete": true
+      },
+      "report": {
+        "semantic": { "status": "failed", "failureCode": "endpoint-policy" },
+        "semanticAttempts": {
+          "schemaVersion": 7,
+          "requestCount": 0,
+          "attempts": [],
+          "candidateDisposition": "no-candidate",
+          "usageComplete": true
+        }
+      },
+      "expectedExtensionStatus": "unknown-version",
+      "expectedCrossField": "not-applicable"
+    },
+    {
+      "name": "version-zero-is-malformed",
+      "category": "malformed",
+      "extensionMode": "object",
+      "extension": {
+        "schemaVersion": 0,
+        "requestCount": 0,
+        "attempts": [],
+        "candidateDisposition": "no-candidate",
+        "usageComplete": true
+      },
+      "report": {
+        "semantic": { "status": "failed", "failureCode": "endpoint-policy" },
+        "semanticAttempts": {
+          "schemaVersion": 0,
+          "requestCount": 0,
+          "attempts": [],
+          "candidateDisposition": "no-candidate",
+          "usageComplete": true
+        }
+      },
+      "expectedExtensionStatus": "malformed",
+      "expectedCrossField": "not-applicable"
+    },
+    {
+      "name": "version-fractional-is-malformed",
+      "category": "malformed",
+      "extensionMode": "object",
+      "extension": {
+        "schemaVersion": 1.5,
+        "requestCount": 0,
+        "attempts": [],
+        "candidateDisposition": "no-candidate",
+        "usageComplete": true
+      },
+      "report": {
+        "semantic": { "status": "failed", "failureCode": "endpoint-policy" },
+        "semanticAttempts": {
+          "schemaVersion": 1.5,
+          "requestCount": 0,
+          "attempts": [],
+          "candidateDisposition": "no-candidate",
+          "usageComplete": true
+        }
+      },
+      "expectedExtensionStatus": "malformed",
+      "expectedCrossField": "not-applicable"
+    },
+    {
+      "name": "version-string-is-malformed",
+      "category": "malformed",
+      "extensionMode": "object",
+      "extension": {
+        "schemaVersion": "1",
+        "requestCount": 0,
+        "attempts": [],
+        "candidateDisposition": "no-candidate",
+        "usageComplete": true
+      },
+      "report": {
+        "semantic": { "status": "failed", "failureCode": "endpoint-policy" },
+        "semanticAttempts": {
+          "schemaVersion": "1",
+          "requestCount": 0,
+          "attempts": [],
+          "candidateDisposition": "no-candidate",
+          "usageComplete": true
+        }
+      },
+      "expectedExtensionStatus": "malformed",
+      "expectedCrossField": "not-applicable"
+    },
+    {
+      "name": "candidate-valid-with-failure-code",
+      "category": "malformed",
+      "extensionMode": "object",
+      "extension": {
+        "schemaVersion": 1,
+        "requestCount": 1,
+        "attempts": [
+          {
+            "ordinal": 1,
+            "durationMs": 30,
+            "outcome": "candidate-valid",
+            "failureCode": "http",
+            "httpStatus": 200,
+            "providerErrorCode": null,
+            "finishReason": "stop",
+            "schemaRepair": false,
+            "usage": { "promptTokens": 1, "completionTokens": 2, "totalTokens": 3 }
+          }
+        ],
+        "candidateDisposition": "rejected",
+        "usageComplete": true
+      },
+      "report": {
+        "semantic": { "status": "failed", "failureCode": "http" },
+        "semanticAttempts": {
+          "schemaVersion": 1,
+          "requestCount": 1,
+          "attempts": [
+            {
+              "ordinal": 1,
+              "durationMs": 30,
+              "outcome": "candidate-valid",
+              "failureCode": "http",
+              "httpStatus": 200,
+              "providerErrorCode": null,
+              "finishReason": "stop",
+              "schemaRepair": false,
+              "usage": { "promptTokens": 1, "completionTokens": 2, "totalTokens": 3 }
+            }
+          ],
+          "candidateDisposition": "rejected",
+          "usageComplete": true
+        }
+      },
+      "expectedExtensionStatus": "malformed",
+      "expectedCrossField": "not-applicable"
+    },
+    {
+      "name": "candidate-valid-not-last",
+      "category": "malformed",
+      "extensionMode": "object",
+      "extension": {
+        "schemaVersion": 1,
+        "requestCount": 2,
+        "attempts": [
+          {
+            "ordinal": 1,
+            "durationMs": 30,
+            "outcome": "candidate-valid",
+            "failureCode": null,
+            "httpStatus": 200,
+            "providerErrorCode": null,
+            "finishReason": "stop",
+            "schemaRepair": false,
+            "usage": { "promptTokens": 1, "completionTokens": 2, "totalTokens": 3 }
+          },
+          {
+            "ordinal": 2,
+            "durationMs": 40,
+            "outcome": "candidate-valid",
+            "failureCode": null,
+            "httpStatus": 200,
+            "providerErrorCode": null,
+            "finishReason": "stop",
+            "schemaRepair": false,
+            "usage": { "promptTokens": 1, "completionTokens": 2, "totalTokens": 3 }
+          }
+        ],
+        "candidateDisposition": "accepted-for-commit",
+        "usageComplete": true
+      },
+      "report": {
+        "semantic": { "status": "success" },
+        "semanticAttempts": {
+          "schemaVersion": 1,
+          "requestCount": 2,
+          "attempts": [
+            {
+              "ordinal": 1,
+              "durationMs": 30,
+              "outcome": "candidate-valid",
+              "failureCode": null,
+              "httpStatus": 200,
+              "providerErrorCode": null,
+              "finishReason": "stop",
+              "schemaRepair": false,
+              "usage": { "promptTokens": 1, "completionTokens": 2, "totalTokens": 3 }
+            },
+            {
+              "ordinal": 2,
+              "durationMs": 40,
+              "outcome": "candidate-valid",
+              "failureCode": null,
+              "httpStatus": 200,
+              "providerErrorCode": null,
+              "finishReason": "stop",
+              "schemaRepair": false,
+              "usage": { "promptTokens": 1, "completionTokens": 2, "totalTokens": 3 }
+            }
+          ],
+          "candidateDisposition": "accepted-for-commit",
+          "usageComplete": true
+        }
+      },
+      "expectedExtensionStatus": "malformed",
+      "expectedCrossField": "not-applicable"
+    },
+    {
+      "name": "failed-attempt-without-failure-code",
+      "category": "malformed",
+      "extensionMode": "object",
+      "extension": {
+        "schemaVersion": 1,
+        "requestCount": 1,
+        "attempts": [
+          {
+            "ordinal": 1,
+            "durationMs": 41,
+            "outcome": "request-failed",
+            "failureCode": null,
+            "httpStatus": null,
+            "providerErrorCode": null,
+            "finishReason": null,
+            "schemaRepair": null,
+            "usage": { "promptTokens": null, "completionTokens": null, "totalTokens": null }
+          }
+        ],
+        "candidateDisposition": "rejected",
+        "usageComplete": false
+      },
+      "report": {
+        "semantic": { "status": "failed", "failureCode": "network" },
+        "semanticAttempts": {
+          "schemaVersion": 1,
+          "requestCount": 1,
+          "attempts": [
+            {
+              "ordinal": 1,
+              "durationMs": 41,
+              "outcome": "request-failed",
+              "failureCode": null,
+              "httpStatus": null,
+              "providerErrorCode": null,
+              "finishReason": null,
+              "schemaRepair": null,
+              "usage": { "promptTokens": null, "completionTokens": null, "totalTokens": null }
+            }
+          ],
+          "candidateDisposition": "rejected",
+          "usageComplete": false
+        }
+      },
+      "expectedExtensionStatus": "malformed",
+      "expectedCrossField": "not-applicable"
+    },
+    {
+      "name": "non-retryable-then-more-attempts",
+      "category": "malformed",
+      "extensionMode": "object",
+      "extension": {
+        "schemaVersion": 1,
+        "requestCount": 2,
+        "attempts": [
+          {
+            "ordinal": 1,
+            "durationMs": 41,
+            "outcome": "candidate-rejected",
+            "failureCode": "response-too-large",
+            "httpStatus": 200,
+            "providerErrorCode": null,
+            "finishReason": null,
+            "schemaRepair": null,
+            "usage": { "promptTokens": null, "completionTokens": null, "totalTokens": null }
+          },
+          {
+            "ordinal": 2,
+            "durationMs": 40,
+            "outcome": "candidate-rejected",
+            "failureCode": "empty-candidate",
+            "httpStatus": 200,
+            "providerErrorCode": null,
+            "finishReason": "stop",
+            "schemaRepair": null,
+            "usage": { "promptTokens": 1, "completionTokens": 2, "totalTokens": 3 }
+          }
+        ],
+        "candidateDisposition": "rejected",
+        "usageComplete": false
+      },
+      "report": {
+        "semantic": { "status": "failed", "failureCode": "response-too-large" },
+        "semanticAttempts": {
+          "schemaVersion": 1,
+          "requestCount": 2,
+          "attempts": [
+            {
+              "ordinal": 1,
+              "durationMs": 41,
+              "outcome": "candidate-rejected",
+              "failureCode": "response-too-large",
+              "httpStatus": 200,
+              "providerErrorCode": null,
+              "finishReason": null,
+              "schemaRepair": null,
+              "usage": { "promptTokens": null, "completionTokens": null, "totalTokens": null }
+            },
+            {
+              "ordinal": 2,
+              "durationMs": 40,
+              "outcome": "candidate-rejected",
+              "failureCode": "empty-candidate",
+              "httpStatus": 200,
+              "providerErrorCode": null,
+              "finishReason": "stop",
+              "schemaRepair": null,
+              "usage": { "promptTokens": 1, "completionTokens": 2, "totalTokens": 3 }
+            }
+          ],
+          "candidateDisposition": "rejected",
+          "usageComplete": false
+        }
+      },
+      "expectedExtensionStatus": "malformed",
+      "expectedCrossField": "not-applicable"
+    },
+    {
+      "name": "accepted-without-final-candidate-valid",
+      "category": "malformed",
+      "extensionMode": "object",
+      "extension": {
+        "schemaVersion": 1,
+        "requestCount": 2,
+        "attempts": [
+          {
+            "ordinal": 1,
+            "durationMs": 41,
+            "outcome": "request-failed",
+            "failureCode": "http",
+            "httpStatus": 502,
+            "providerErrorCode": "structured_output_failed",
+            "finishReason": null,
+            "schemaRepair": null,
+            "usage": { "promptTokens": null, "completionTokens": null, "totalTokens": null }
+          },
+          {
+            "ordinal": 2,
+            "durationMs": 40,
+            "outcome": "request-failed",
+            "failureCode": "timeout",
+            "httpStatus": null,
+            "providerErrorCode": null,
+            "finishReason": null,
+            "schemaRepair": null,
+            "usage": { "promptTokens": null, "completionTokens": null, "totalTokens": null }
+          }
+        ],
+        "candidateDisposition": "accepted-for-commit",
+        "usageComplete": false
+      },
+      "report": {
+        "semantic": { "status": "failed", "failureCode": "timeout" },
+        "semanticAttempts": {
+          "schemaVersion": 1,
+          "requestCount": 2,
+          "attempts": [
+            {
+              "ordinal": 1,
+              "durationMs": 41,
+              "outcome": "request-failed",
+              "failureCode": "http",
+              "httpStatus": 502,
+              "providerErrorCode": "structured_output_failed",
+              "finishReason": null,
+              "schemaRepair": null,
+              "usage": { "promptTokens": null, "completionTokens": null, "totalTokens": null }
+            },
+            {
+              "ordinal": 2,
+              "durationMs": 40,
+              "outcome": "request-failed",
+              "failureCode": "timeout",
+              "httpStatus": null,
+              "providerErrorCode": null,
+              "finishReason": null,
+              "schemaRepair": null,
+              "usage": { "promptTokens": null, "completionTokens": null, "totalTokens": null }
+            }
+          ],
+          "candidateDisposition": "accepted-for-commit",
+          "usageComplete": false
+        }
+      },
+      "expectedExtensionStatus": "malformed",
+      "expectedCrossField": "not-applicable"
+    },
+    {
+      "name": "persistence-failed-without-final-candidate-valid",
+      "category": "malformed",
+      "extensionMode": "object",
+      "extension": {
+        "schemaVersion": 1,
+        "requestCount": 1,
+        "attempts": [
+          {
+            "ordinal": 1,
+            "durationMs": 40,
+            "outcome": "candidate-rejected",
+            "failureCode": "invalid-json",
+            "httpStatus": 200,
+            "providerErrorCode": null,
+            "finishReason": "stop",
+            "schemaRepair": null,
+            "usage": { "promptTokens": 1, "completionTokens": 2, "totalTokens": 3 }
+          }
+        ],
+        "candidateDisposition": "persistence-failed",
+        "usageComplete": true
+      },
+      "report": {
+        "semantic": { "status": "failed", "failureCode": "persistence" },
+        "semanticAttempts": {
+          "schemaVersion": 1,
+          "requestCount": 1,
+          "attempts": [
+            {
+              "ordinal": 1,
+              "durationMs": 40,
+              "outcome": "candidate-rejected",
+              "failureCode": "invalid-json",
+              "httpStatus": 200,
+              "providerErrorCode": null,
+              "finishReason": "stop",
+              "schemaRepair": null,
+              "usage": { "promptTokens": 1, "completionTokens": 2, "totalTokens": 3 }
+            }
+          ],
+          "candidateDisposition": "persistence-failed",
+          "usageComplete": true
+        }
+      },
+      "expectedExtensionStatus": "malformed",
+      "expectedCrossField": "not-applicable"
+    },
+    {
+      "name": "usage-complete-flag-inconsistent",
+      "category": "malformed",
+      "extensionMode": "object",
+      "extension": {
+        "schemaVersion": 1,
+        "requestCount": 2,
+        "attempts": [
+          {
+            "ordinal": 1,
+            "durationMs": 41,
+            "outcome": "request-failed",
+            "failureCode": "http",
+            "httpStatus": 502,
+            "providerErrorCode": "structured_output_failed",
+            "finishReason": null,
+            "schemaRepair": null,
+            "usage": { "promptTokens": null, "completionTokens": null, "totalTokens": null }
+          },
+          {
+            "ordinal": 2,
+            "durationMs": 903,
+            "outcome": "candidate-valid",
+            "failureCode": null,
+            "httpStatus": 200,
+            "providerErrorCode": null,
+            "finishReason": "stop",
+            "schemaRepair": false,
+            "usage": { "promptTokens": 4337, "completionTokens": 512, "totalTokens": 4849 }
+          }
+        ],
+        "candidateDisposition": "accepted-for-commit",
+        "usageComplete": true
+      },
+      "report": {
+        "semantic": { "status": "success" },
+        "semanticAttempts": {
+          "schemaVersion": 1,
+          "requestCount": 2,
+          "attempts": [
+            {
+              "ordinal": 1,
+              "durationMs": 41,
+              "outcome": "request-failed",
+              "failureCode": "http",
+              "httpStatus": 502,
+              "providerErrorCode": "structured_output_failed",
+              "finishReason": null,
+              "schemaRepair": null,
+              "usage": { "promptTokens": null, "completionTokens": null, "totalTokens": null }
+            },
+            {
+              "ordinal": 2,
+              "durationMs": 903,
+              "outcome": "candidate-valid",
+              "failureCode": null,
+              "httpStatus": 200,
+              "providerErrorCode": null,
+              "finishReason": "stop",
+              "schemaRepair": false,
+              "usage": { "promptTokens": 4337, "completionTokens": 512, "totalTokens": 4849 }
+            }
+          ],
+          "candidateDisposition": "accepted-for-commit",
+          "usageComplete": true
+        }
+      },
+      "expectedExtensionStatus": "malformed",
+      "expectedCrossField": "not-applicable"
+    },
+    {
+      "name": "cross-field-accepted-contradicts-failed-report",
+      "category": "cross-field",
+      "extensionMode": "object",
+      "extension": {
+        "schemaVersion": 1,
+        "requestCount": 1,
+        "attempts": [
+          {
+            "ordinal": 1,
+            "durationMs": 30,
+            "outcome": "candidate-valid",
+            "failureCode": null,
+            "httpStatus": 200,
+            "providerErrorCode": null,
+            "finishReason": "stop",
+            "schemaRepair": false,
+            "usage": { "promptTokens": 1, "completionTokens": 2, "totalTokens": 3 }
+          }
+        ],
+        "candidateDisposition": "accepted-for-commit",
+        "usageComplete": true
+      },
+      "report": {
+        "semantic": { "status": "failed", "failureCode": "persistence" },
+        "semanticAttempts": {
+          "schemaVersion": 1,
+          "requestCount": 1,
+          "attempts": [
+            {
+              "ordinal": 1,
+              "durationMs": 30,
+              "outcome": "candidate-valid",
+              "failureCode": null,
+              "httpStatus": 200,
+              "providerErrorCode": null,
+              "finishReason": "stop",
+              "schemaRepair": false,
+              "usage": { "promptTokens": 1, "completionTokens": 2, "totalTokens": 3 }
+            }
+          ],
+          "candidateDisposition": "accepted-for-commit",
+          "usageComplete": true
+        }
+      },
+      "expectedExtensionStatus": "valid",
+      "expectedCrossField": "contradictory"
+    },
+    {
+      "name": "cross-field-persistence-failed-contradicts-success-report",
+      "category": "cross-field",
+      "extensionMode": "object",
+      "extension": {
+        "schemaVersion": 1,
+        "requestCount": 1,
+        "attempts": [
+          {
+            "ordinal": 1,
+            "durationMs": 30,
+            "outcome": "candidate-valid",
+            "failureCode": null,
+            "httpStatus": 200,
+            "providerErrorCode": null,
+            "finishReason": "stop",
+            "schemaRepair": false,
+            "usage": { "promptTokens": 1, "completionTokens": 2, "totalTokens": 3 }
+          }
+        ],
+        "candidateDisposition": "persistence-failed",
+        "usageComplete": true
+      },
+      "report": {
+        "semantic": { "status": "success" },
+        "semanticAttempts": {
+          "schemaVersion": 1,
+          "requestCount": 1,
+          "attempts": [
+            {
+              "ordinal": 1,
+              "durationMs": 30,
+              "outcome": "candidate-valid",
+              "failureCode": null,
+              "httpStatus": 200,
+              "providerErrorCode": null,
+              "finishReason": "stop",
+              "schemaRepair": false,
+              "usage": { "promptTokens": 1, "completionTokens": 2, "totalTokens": 3 }
+            }
+          ],
+          "candidateDisposition": "persistence-failed",
+          "usageComplete": true
+        }
+      },
+      "expectedExtensionStatus": "valid",
+      "expectedCrossField": "contradictory"
+    },
+    {
+      "name": "cross-field-persistence-failed-consistent",
+      "category": "cross-field",
+      "extensionMode": "object",
+      "extension": {
+        "schemaVersion": 1,
+        "requestCount": 1,
+        "attempts": [
+          {
+            "ordinal": 1,
+            "durationMs": 30,
+            "outcome": "candidate-valid",
+            "failureCode": null,
+            "httpStatus": 200,
+            "providerErrorCode": null,
+            "finishReason": "stop",
+            "schemaRepair": false,
+            "usage": { "promptTokens": 1, "completionTokens": 2, "totalTokens": 3 }
+          }
+        ],
+        "candidateDisposition": "persistence-failed",
+        "usageComplete": true
+      },
+      "report": {
+        "semantic": { "status": "failed", "failureCode": "persistence" },
+        "semanticAttempts": {
+          "schemaVersion": 1,
+          "requestCount": 1,
+          "attempts": [
+            {
+              "ordinal": 1,
+              "durationMs": 30,
+              "outcome": "candidate-valid",
+              "failureCode": null,
+              "httpStatus": 200,
+              "providerErrorCode": null,
+              "finishReason": "stop",
+              "schemaRepair": false,
+              "usage": { "promptTokens": 1, "completionTokens": 2, "totalTokens": 3 }
+            }
+          ],
+          "candidateDisposition": "persistence-failed",
+          "usageComplete": true
+        }
+      },
+      "expectedExtensionStatus": "valid",
+      "expectedCrossField": "consistent"
+    }
+  ]
+}

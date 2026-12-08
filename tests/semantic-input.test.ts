@@ -167,3 +167,23 @@ describe("semantic input builder", () => {
     })).toThrow("previous-memory-too-large");
   });
 });
+
+
+describe("semantic tool status integrity", () => {
+  test("empty error and missing status never become successful findings", () => {
+    const result = buildSemanticInput({
+      previousMemoryJson: "{}", maxInputChars: 2000,
+      maxToolOutputChars: 1000, includeToolMetadata: true,
+      sources: [
+        source("empty-error", { role: "toolResult", toolName: "exec", isError: true, content: [] }),
+        source("unknown", { role: "toolResult", toolName: "check", content: "unverified output" }),
+        source("ok", { role: "toolResult", toolName: "read", isError: false, content: "validated output" }),
+      ],
+    });
+    expect(result.text).toContain("Tool result: exec failed</entry>");
+    expect(result.text).toContain("Tool result: check status unknown");
+    expect(result.text).toContain("Tool result: read completed successfully");
+    expect(result.text).not.toContain("unverified output");
+    expect(result.entries.filter(e => e.role === "tool_output").map(e => e.entryId)).toEqual(["ok"]);
+  });
+});

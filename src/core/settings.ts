@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { resolveConfiguredThreshold } from "./context-budget";
 
 const settingsPath = (): string =>
   process.env.PI_VCC_CONFIG_PATH ?? join(getAgentDir(), "pi-vcc-config.json");
@@ -93,6 +94,23 @@ export interface PiVccSettings {
    * pi-vcc compiler. Disabled by default and always fails open to VCC-only.
    */
   semanticCompaction?: SemanticCompactionSettings;
+  /**
+   * E03-D: opt-in character budget for the final compaction summary.
+   * Disabled by default; when disabled the composed summary and the report
+   * are byte-for-byte the pre-D outputs. Units are JavaScript UTF-16 code
+   * units, not tokens.
+   */
+  summaryBudget?: SummaryBudgetSettings;
+}
+
+export interface SummaryBudgetSettings {
+  enabled: boolean;
+  /** Positive finite integer limit for the whole final summary, markers and
+   * separators included. UTF-16 code units. */
+  maxChars: number;
+  /** Positive finite integer limit for the semantic section alone; never
+   * exceeds maxChars. UTF-16 code units. */
+  semanticMaxChars: number;
 }
 
 export interface SemanticCompactionSettings {
@@ -120,21 +138,42 @@ export interface SemanticCompactionSettings {
    * none. Filled last, output leaving the context with this compaction first.
    */
   maxToolOutputChars: number;
+  /**
+   * E03-B2: total structured-output attempts per semantic operation.
+   * Integer 1 (default) or 2; any other value normalizes to 1. With 2, at
+   * most one additional attempt may follow an eligible retryable failure,
+   * sharing the same absolute timeout deadline and parent abort signal.
+   */
+  maxAttempts: number;
   failureMode: "vcc-only";
 }
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+const LIM_PROVIDER = "local-inference-manager";
+// The LIM provider is managed, not an arbitrary OpenAI-compatible provider.
+// Match its actual host, transport, ports and base path, then construct the
+// canonical destination. No credentials, query, fragment, aliases or suffixes.
+const LIM_BASE_URL = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]|host\.microsandbox\.internal):(808[012])\/v1\/?$/;
 
 /**
- * Where the semantic pass goes: the active pi model's own server when it is a local
- * OpenAI-compatible one (a local inference manager writes that baseUrl for whichever
- * engine runs, so the pass follows engine and port changes), otherwise the configured
- * endpoint. Session content is never sent to a remote provider this way.
+ * For the managed LIM provider, route only to a recognized local engine.
+ * An invalid managed route returns undefined: the hook must skip the network
+ * request and keep deterministic VCC (and any stale semantic memory).
+ * Legacy non-LIM providers retain their existing loopback/fallback behavior.
+ * This resolves a destination, not engine readiness or model residency.
  */
 export const resolveSemanticEndpoint = (
   settings: SemanticCompactionSettings,
-  model: { api?: unknown; baseUrl?: unknown } | undefined,
-): string => {
+  model: { id?: unknown; provider?: unknown; api?: unknown; baseUrl?: unknown } | undefined,
+): string | undefined => {
+  if (model?.provider === LIM_PROVIDER) {
+    if (model.api !== "openai-completions" || typeof model.baseUrl !== "string" ||
+        typeof model.id !== "string" || !model.id.trim() || model.id !== model.id.trim()) return undefined;
+    const match = LIM_BASE_URL.exec(model.baseUrl);
+    // JS's $ can also match before a final newline; require the entire string.
+    if (!match || match[0] !== model.baseUrl) return undefined;
+    return "http://" + match[1] + ":" + match[2] + "/v1/chat/completions";
+  }
   if (model?.api !== "openai-completions" || typeof model.baseUrl !== "string") return settings.endpoint;
   try {
     if (!LOOPBACK_HOSTS.has(new URL(model.baseUrl).hostname)) return settings.endpoint;
@@ -156,17 +195,26 @@ const DEFAULT_SEMANTIC_COMPACTION_SETTINGS: SemanticCompactionSettings = {
   includeToolMetadata: true,
   maxThinkingChars: 0,
   maxToolOutputChars: 0,
+  maxAttempts: 1,
   failureMode: "vcc-only",
 };
 
-type LoadedPiVccSettings = Omit<PiVccSettings, "semanticCompaction"> & {
+const DEFAULT_SUMMARY_BUDGET_SETTINGS: SummaryBudgetSettings = {
+  enabled: false,
+  maxChars: 20000,
+  semanticMaxChars: 6000,
+};
+
+type LoadedPiVccSettings = Omit<PiVccSettings, "semanticCompaction" | "summaryBudget"> & {
   semanticCompaction: SemanticCompactionSettings;
+  summaryBudget: SummaryBudgetSettings;
 };
 
 const DEFAULT_SETTINGS: LoadedPiVccSettings = {
   overrideDefaultCompaction: true,
   debug: false,
   semanticCompaction: DEFAULT_SEMANTIC_COMPACTION_SETTINGS,
+  summaryBudget: DEFAULT_SUMMARY_BUDGET_SETTINGS,
 };
 
 const finiteNumber = (
@@ -226,8 +274,37 @@ const normalizeSemanticCompactionSettings = (
       max: 1000000,
       integer: true,
     }),
+    // E03-B2: only the exact integers 1 and 2 are valid; everything else,
+    // including 1.5, 0, 3 or strings, falls back to the single-attempt default.
+    maxAttempts: candidate.maxAttempts === 2 ? 2 : 1,
     failureMode: "vcc-only",
   };
+};
+
+/** E03-D1: positive finite integer limits; invalid values fall back to the
+ * defaults. The contract invariant semanticMaxChars <= maxChars is enforced
+ * by clamping, deterministically. */
+const normalizeSummaryBudgetSettings = (
+  value: unknown,
+): SummaryBudgetSettings => {
+  const candidate = value && typeof value === "object"
+    ? value as Partial<SummaryBudgetSettings>
+    : {};
+  const defaults = DEFAULT_SUMMARY_BUDGET_SETTINGS;
+  const maxChars = finiteNumber(candidate.maxChars, defaults.maxChars, {
+    min: 1,
+    max: 1000000000,
+    integer: true,
+  });
+  const semanticMaxChars = Math.min(
+    finiteNumber(candidate.semanticMaxChars, defaults.semanticMaxChars, {
+      min: 1,
+      max: 1000000000,
+      integer: true,
+    }),
+    maxChars,
+  );
+  return { enabled: candidate.enabled === true, maxChars, semanticMaxChars };
 };
 
 /**
@@ -272,40 +349,24 @@ export function resolveReserveTokens(
   threshold: ModelThreshold,
   contextWindow: number,
 ): number | undefined {
-  if (threshold.reserveTokens != null) return threshold.reserveTokens;
-  if (threshold.compactPercent != null && contextWindow > 0) {
-    const pct = threshold.compactPercent;
-    if (pct < 1 || pct > 99) return undefined;
-    return Math.round(contextWindow * (1 - pct / 100));
+  if (threshold.reserveTokens != null) {
+    // Keep the legacy ability to read an absolute reserve without a known window.
+    const value = threshold.reserveTokens;
+    return Number.isSafeInteger(value) && value > 0 ? value : undefined;
   }
-  return undefined;
+  if (threshold.compactPercent == null) return undefined;
+  return resolveConfiguredThreshold({ compactPercent: threshold.compactPercent }, contextWindow).reserveTokens ?? undefined;
 }
 
 /**
- * Resolve the context token count where compaction should trigger.
- *
- * Precedence: reserveTokens > compactAtTokens > compactPercent.
- * Returns undefined when the threshold cannot produce a usable trigger.
+ * Resolve the configured proactive trigger. Invalid thresholds never trigger
+ * a compaction; an invalid higher-priority field is not silently overridden.
  */
 export function resolveTriggerTokens(
   threshold: ModelThreshold,
   contextWindow: number,
 ): number | undefined {
-  if (contextWindow <= 0) return undefined;
-
-  if (threshold.reserveTokens != null) {
-    return contextWindow - threshold.reserveTokens;
-  }
-
-  if (threshold.compactAtTokens != null) {
-    const tokens = threshold.compactAtTokens;
-    if (!Number.isFinite(tokens) || tokens < 1) return undefined;
-    return Math.round(tokens);
-  }
-
-  const reserve = resolveReserveTokens(threshold, contextWindow);
-  if (reserve == null) return undefined;
-  return contextWindow - reserve;
+  return resolveConfiguredThreshold(threshold, contextWindow).triggerTokens ?? undefined;
 }
 
 const readJson = (path: string): Record<string, unknown> | null => {
@@ -355,6 +416,9 @@ export function loadSettings(): LoadedPiVccSettings {
     ...(parsed as Partial<PiVccSettings>),
     semanticCompaction: normalizeSemanticCompactionSettings(
       (parsed as Partial<PiVccSettings>).semanticCompaction,
+    ),
+    summaryBudget: normalizeSummaryBudgetSettings(
+      (parsed as Partial<PiVccSettings>).summaryBudget,
     ),
   };
   // Backward compat: defaultThreshold → globalThreshold

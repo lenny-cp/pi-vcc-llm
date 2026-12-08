@@ -669,14 +669,24 @@ The default endpoint works with an OpenAI-compatible local server such as llama.
 }
 ```
 
-The semantic request always uses pi's currently active model ID, so no separate
-model configuration is needed. When that model is served by a local
-OpenAI-compatible server (`openai-completions` with a `127.0.0.1`, `localhost` or
-`[::1]` baseUrl, as a local inference manager writes it for whichever engine
-runs), the request goes to that server's `/chat/completions` instead of
-`endpoint`, so it follows engine and port changes. `endpoint` remains the target
-for every other model; session content is never sent to a remote provider by
-this rule. Local engines on small GPUs read a long compaction input slowly, so
+The semantic request uses pi's currently active model ID. For the managed
+`local-inference-manager` provider, the active model must have a nonempty ID
+and use `openai-completions` with an exact HTTP base URL on `127.0.0.1`,
+`localhost`, `[::1]`, or `host.microsandbox.internal`, port 8080, 8081 or
+8082, and path `/v1` (optional trailing slash). It follows the active engine
+and port by constructing the canonical `/v1/chat/completions` URL.
+Invalid managed routes do not use the configured fallback endpoint: no HTTP
+request is made, and the pass records `endpoint-policy` and keeps the
+deterministic result (and any previous semantic state marked stale).
+Other providers retain the previous loopback auto-follow and explicit
+`endpoint` fallback behavior; they do not automatically follow the sandbox
+hostname. Explicit remote endpoints for those providers retain the privacy
+implications documented below. Managed route validation is not a readiness,
+authentication, DNS, engine-run or router-residency check: the active Pi model
+may be stale, so a valid request could still cause router autoload. This patch
+does not add engine control or readiness requests. Keep semantic compaction
+disabled in the sandbox until local model-switch, timeout and inference
+performance tests have passed. Local engines on small GPUs read a long compaction input slowly, so
 raise `timeoutMs` there (up to 1800000; at 3 tokens/s a full answer takes
 several minutes). The request uses `node:http` rather than `fetch`, whose
 built-in 300 s header timeout would otherwise cut such runs short. `apiKey` is optional, so localhost works without

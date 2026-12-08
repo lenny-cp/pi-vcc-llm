@@ -1,6 +1,8 @@
 import type { SemanticCompactionSettings } from "../core/settings";
+import type { SemanticAttemptV1 } from "../core/compaction-report";
 import {
   SemanticClientError,
+  emptySemanticUsage,
   requestSemanticCompletion,
   type SemanticClientFailure,
 } from "./client";
@@ -21,24 +23,69 @@ import {
 export const SEMANTIC_MEMORY_CUSTOM_TYPE = "pi-vcc-semantic-memory-v1";
 const SEMANTIC_SUMMARY_MARKER = "<!-- pi-vcc-semantic:v1 -->";
 
+// E03-A lifecycle: the hook's memory append is preparation, not an atomic
+// commit with Pi's checkpoint. In the verified Pi 1.8.0 SDK lifecycle
+// (agent-session.js: the session_before_compact handler returns, an abort
+// check runs, then appendCompaction persists with parentId = the current
+// leaf, which the hook's appendCustomEntry advanced to the memory entry),
+// a committed compaction therefore carries its memory entry as the direct
+// parent. An abort, persist failure or crash between the two appends leaves
+// an orphan candidate that is never resolved as Last Known Good memory.
+// Pi 1.5.0 could not be re-verified offline for this relation (no package,
+// no network); resolveLastKnownGoodMemory fails closed there: without a
+// proven link it selects no memory, so behaviour degrades to deterministic
+// compaction instead of inferring freshness.
+
 export type SemanticFailureCode =
   | SemanticClientFailure
+  | "endpoint-policy"
   | "insufficient-context"
   | "invalid-json"
   | "schema-validation"
+  | "empty-candidate"
   | "persistence"
   | "internal";
 
 export class SemanticCompactionError extends Error {
-  constructor(
-    public readonly code: SemanticFailureCode,
-    /** First schema violation ("path: rule"), never model text. */
-    public readonly schemaIssue?: string,
-  ) {
+  /** Failure classification used for reporting; never contains model text. */
+  readonly code: SemanticFailureCode;
+  /** First schema violation ("path: rule"), never model text. */
+  readonly schemaIssue?: string;
+  /** Observations of every dispatched attempt, including those of a terminal
+   * failure after retries (E03-C2). Empty for pre-dispatch rejections. */
+  readonly attempts: SemanticAttemptV1[];
+
+  constructor(code: SemanticFailureCode, schemaIssue?: string, attempts: SemanticAttemptV1[] = []) {
     super(code);
     this.name = "SemanticCompactionError";
+    this.code = code;
+    this.schemaIssue = schemaIssue;
+    this.attempts = attempts;
   }
 }
+
+/** Attempt telemetry carried by a failed semantic pass, if any. */
+export const semanticAttemptObservations = (error: unknown): SemanticAttemptV1[] =>
+  error instanceof SemanticCompactionError ? error.attempts : [];
+
+// E03-B3: the exact retry-eligible failure set. Truncation stays terminal at
+// the unchanged output budget; arbitrary 5xx, network, timeout, abort and
+// response-size failures never retry. HTTP retries require BOTH status 502
+// and the allowlisted structured_output_failed provider code.
+const RETRYABLE_FAILURE_CODES: ReadonlySet<string> = new Set([
+  "invalid-json",
+  "schema-validation",
+  "empty-response",
+  "empty-candidate",
+]);
+
+const isRetryableFailure = (
+  code: string,
+  httpStatus: number | null,
+  providerErrorCode: string | null,
+): boolean =>
+  RETRYABLE_FAILURE_CODES.has(code)
+  || (code === "http" && httpStatus === 502 && providerErrorCode === "structured_output_failed");
 
 const oneLine = (value: string): string => value.replace(/\s+/g, " ").trim();
 const compareText = (a: string, b: string): number => a < b ? -1 : a > b ? 1 : 0;
@@ -132,14 +179,93 @@ const withoutClosedItems = (memory: SemanticMemory): SemanticMemory => ({
   blockers: memory.blockers.filter((item) => item.status !== "resolved"),
 });
 
-const loadSemanticMemory = (branchEntries: unknown[]): SemanticMemory | null => {
+/** Structural content gate (E03-A1): a memory is semantically empty when it
+ * has no nonblank current state and no renderable nonblank item in any
+ * category. Nonempty is necessary but not a proof of semantic correctness;
+ * content quality belongs to the labelled oracle (A5) and E04. */
+export const hasSemanticContent = (memory: SemanticMemory): boolean => {
+  if (memory.currentState?.summary?.trim()) return true;
+  const fields: Array<[keyof SemanticMemory, string]> = [
+    ["goals", "text"],
+    ["findings", "text"],
+    ["decisions", "decision"],
+    ["rejectedApproaches", "approach"],
+    ["openQuestions", "question"],
+    ["blockers", "text"],
+    ["preferences", "text"],
+  ];
+  return fields.some(([category, field]) =>
+    (memory[category] as Array<Record<string, unknown>> ?? []).some(
+      (item) => typeof item?.[field] === "string" && (item[field] as string).trim().length > 0,
+    ));
+};
+
+/** Parse one stored custom memory entry: the typed schema first; entries
+ * persisted before `findings` existed lack only that category. Invalid or
+ * unparseable payloads yield null. */
+const parseStoredMemoryEntry = (data: unknown): SemanticMemory | null => {
+  const payload = (data ?? {}) as Record<string, unknown>;
+  return parseSemanticMemory(payload) ?? parseSemanticMemory({ findings: [], ...payload });
+};
+
+/** True only for a persisted VCC compaction that proves a successful semantic
+ * memory (E03-A3). A report that is PRESENT is authoritative: its relevant
+ * fields (schemaVersion, compactor, semantic outcome) must be compatible and
+ * internally consistent, and any malformed, unknown-version or contradictory
+ * report fails closed. The legacy `semanticCompaction` fallback applies ONLY
+ * when the record genuinely carries no report at all; a malformed report must
+ * never fall back to the legacy field. Older eligible ancestors stay
+ * eligible. No inference from timestamps. */
+const provenSemanticSuccess = (entry: Record<string, any>): boolean => {
+  const details = (entry.details ?? {}) as Record<string, any>;
+  if (details.report !== undefined) {
+    const report = details.report;
+    if (typeof report !== "object" || report === null || Array.isArray(report)) return false;
+    if (report.schemaVersion !== 1) return false;
+    // Consistency: a report from another compactor is not a VCC success.
+    if (report.compactor !== undefined && report.compactor !== "pi-vcc") return false;
+    // Consistency: an explicitly incompatible stage is rejected. R08: an
+    // explicit deterministic report never proves a semantic success; only an
+    // explicit hybrid mode is compatible. Terse historical records that
+    // simply omit the mode stay eligible.
+    if (report.stage !== undefined && report.stage !== "prepared") return false;
+    if (report.mode !== undefined && report.mode !== "hybrid") return false;
+    const semantic = report.semantic;
+    if (typeof semantic !== "object" || semantic === null) return false;
+    if (semantic.status !== "success") return false;
+    // Consistency: a success outcome never carries stale/none memory or a
+    // failure code; a contradictory report fails closed instead of guessing.
+    if (semantic.memory !== undefined && semantic.memory !== "fresh") return false;
+    if (semantic.failureCode !== undefined && semantic.failureCode !== null) return false;
+    return true;
+  }
+  return details.semanticCompaction?.status === "success";
+};
+
+/** Resolve the Last Known Good semantic memory over the ACTIVE branch only
+ * (E03-A3). Walks the active ancestry newest-first and accepts a memory only
+ * when it is the direct parent of a persisted VCC compaction with a proven
+ * semantic success and a nonempty parseable payload. Invalid, empty, orphan
+ * (uncommitted candidate) and failed candidates are ignored; there is no
+ * global chronological selection, no cross-fork lookup and no old-JSONL
+ * rewrite. The same resolution feeds the semantic request and the stale
+ * rendering, so both can never disagree about what is current. */
+export const resolveLastKnownGoodMemory = (branchEntries: unknown[]): SemanticMemory | null => {
+  const byId = new Map<string, unknown>();
+  for (const entry of branchEntries) {
+    const id = (entry as { id?: unknown } | null)?.id;
+    if (typeof id === "string") byId.set(id, entry);
+  }
   for (let index = branchEntries.length - 1; index >= 0; index--) {
-    const entry = branchEntries[index] as any;
-    if (entry?.type !== "custom" || entry.customType !== SEMANTIC_MEMORY_CUSTOM_TYPE) continue;
-    // Entries persisted before `findings` existed lack only that category.
-    const parsed = parseSemanticMemory(entry.data) ??
-      parseSemanticMemory({ findings: [], ...entry.data });
-    if (parsed) return parsed;
+    const entry = branchEntries[index] as Record<string, any> | null;
+    if (entry?.type !== "compaction") continue;
+    if (entry.details?.compactor !== "pi-vcc") continue;
+    if (!provenSemanticSuccess(entry)) continue;
+    const parent = typeof entry.parentId === "string" ? byId.get(entry.parentId) as Record<string, any> | undefined : undefined;
+    if (parent?.type !== "custom" || parent.customType !== SEMANTIC_MEMORY_CUSTOM_TYPE) continue;
+    const memory = parseStoredMemoryEntry(parent.data);
+    if (!memory || !hasSemanticContent(memory)) continue;
+    return memory;
   }
   return null;
 };
@@ -182,9 +308,12 @@ const renderSemanticMemory = (memory: SemanticMemory, stale = false): string => 
   return `${SEMANTIC_SUMMARY_MARKER}\n${heading}\n\n${sections.join("\n\n")}`;
 };
 
-/** Last persisted memory, marked stale, for a compaction whose own pass failed. */
+/** Last persisted memory, marked stale, for a compaction whose own pass failed.
+ * Resolves through the same active-ancestry Last-Known-Good gate as the
+ * semantic request (E03-A2/A3), so an orphan or failed candidate is never
+ * rendered as if it were current. */
 export const renderPreviousSemanticMemory = (branchEntries: unknown[]): string => {
-  const previous = loadSemanticMemory(branchEntries);
+  const previous = resolveLastKnownGoodMemory(branchEntries);
   return previous ? renderSemanticMemory(withoutClosedItems(previous), true) : "";
 };
 
@@ -271,20 +400,27 @@ export const runSemanticCompaction = async (options: {
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
   now?: () => string;
-}): Promise<{ memory: SemanticMemory; rendered: string; schemaIssue?: string }> => {
+}): Promise<{
+  memory: SemanticMemory;
+  rendered: string;
+  schemaIssue?: string;
+  /** Every dispatched attempt, in order (E03-C2). */
+  attempts: SemanticAttemptV1[];
+}> => {
   const now = options.now ?? (() => new Date().toISOString());
+  const settings = options.settings;
   const previous = withoutClosedItems(
-    loadSemanticMemory(options.branchEntries) ?? emptySemanticMemory(now()),
+    resolveLastKnownGoodMemory(options.branchEntries) ?? emptySemanticMemory(now()),
   );
   const previousJson = JSON.stringify(previous);
   let input: ReturnType<typeof buildSemanticInput>;
   try {
     input = buildSemanticInput({
       sources: options.sources,
-      includeToolMetadata: options.settings.includeToolMetadata,
-      maxThinkingChars: options.settings.maxThinkingChars,
-      maxToolOutputChars: options.settings.maxToolOutputChars,
-      maxInputChars: options.settings.maxInputChars,
+      includeToolMetadata: settings.includeToolMetadata,
+      maxThinkingChars: settings.maxThinkingChars,
+      maxToolOutputChars: settings.maxToolOutputChars,
+      maxInputChars: settings.maxInputChars,
       previousMemoryJson: previousJson,
     });
   } catch {
@@ -292,48 +428,235 @@ export const runSemanticCompaction = async (options: {
   }
   if (!input.entries.length) throw new SemanticCompactionError("insufficient-context");
 
-  let content: string;
-  try {
-    content = await requestSemanticCompletion({
-      settings: options.settings,
-      model: options.model,
-      prompts: buildSemanticPrompts(previousJson, input.text),
-      jsonSchema: {
-        name: "pi_vcc_semantic_memory",
-        schema: SemanticMemorySchema as unknown as Record<string, unknown>,
-      },
-      signal: options.signal,
-      fetchImpl: options.fetchImpl,
-    });
-  } catch (error) {
-    if (error instanceof SemanticClientError) {
-      throw new SemanticCompactionError(error.code);
-    }
-    throw new SemanticCompactionError("network");
-  }
+  // E03-B2: one absolute deadline and one linked abort controller for the
+  // whole semantic operation. Attempts never reset the timeout; the parent
+  // signal is inherited, and every attempt re-dispatches the SAME request
+  // (same prompts, previous memory and sources) — a failed candidate is
+  // never used as previous memory.
+  const maxAttempts = settings.maxAttempts === 2 ? 2 : 1;
+  const deadlineAt = Date.now() + settings.timeoutMs;
+  const controller = new AbortController();
+  // Deterministic classification: when the shared deadline itself fires, the
+  // failure is a timeout even if the linked abort is observed first.
+  let deadlineExceeded = false;
+  const timer = setTimeout(() => { deadlineExceeded = true; controller.abort(); }, settings.timeoutMs);
+  const abortFromParent = () => controller.abort();
+  if (options.signal?.aborted) controller.abort();
+  else options.signal?.addEventListener("abort", abortFromParent, { once: true });
 
-  let decoded: unknown;
+  const prompts = buildSemanticPrompts(previousJson, input.text);
+  const jsonSchema = {
+    name: "pi_vcc_semantic_memory",
+    schema: SemanticMemorySchema as unknown as Record<string, unknown>,
+  };
+  const attempts: SemanticAttemptV1[] = [];
+  const cleanup = () => {
+    clearTimeout(timer);
+    options.signal?.removeEventListener("abort", abortFromParent);
+  };
+  // Retry admission (B2/B3): never after the deadline, never while aborted,
+  // never beyond the configured single extra attempt.
+  const mayRetry = (): boolean =>
+    attempts.length < maxAttempts && !controller.signal.aborted && deadlineAt - Date.now() > 0;
+  const recordAttempt = (record: Omit<SemanticAttemptV1, "ordinal">) => {
+    attempts.push({ ordinal: attempts.length + 1, ...record });
+  };
+
+  let terminal: SemanticCompactionError | null = null;
   try {
-    decoded = JSON.parse(content);
-  } catch {
-    throw new SemanticCompactionError("invalid-json");
+    for (let attemptNumber = 1; attemptNumber <= maxAttempts; attemptNumber++) {
+      // Before any retry, check the remaining deadline and abort state.
+      if (attemptNumber > 1 && !mayRetry()) break;
+      const attemptStartedAt = Date.now();
+      const elapsed = () => Math.max(0, Date.now() - attemptStartedAt);
+      const remainingMs = () => Math.max(1, deadlineAt - Date.now());
+      let content: string;
+      let finishReason: SemanticAttemptV1["finishReason"] = null;
+      let usage = emptySemanticUsage();
+      // R05: the actually observed HTTP status, recorded verbatim. Never a
+      // hardcoded assumption; null only when no response was observed.
+      let observedHttpStatus: number | null = null;
+      try {
+        const result = await requestSemanticCompletion({
+          settings: { ...settings, timeoutMs: remainingMs() },
+          model: options.model,
+          prompts,
+          jsonSchema,
+          signal: controller.signal,
+          fetchImpl: options.fetchImpl,
+        });
+        content = result.content;
+        finishReason = result.finishReason;
+        usage = result.usage;
+        observedHttpStatus = result.httpStatus;
+      } catch (error) {
+        const clientError = error instanceof SemanticClientError ? error : null;
+        const code: SemanticFailureCode = clientError?.code === "aborted" && deadlineExceeded
+          ? "timeout"
+          : clientError?.code ?? "network";
+        // C2: a dispatched request counts even without an HTTP response; a
+        // pre-dispatch rejection is not a request and records no attempt.
+        if (clientError?.dispatched) {
+          recordAttempt({
+            durationMs: elapsed(),
+            outcome: "request-failed",
+            failureCode: code,
+            httpStatus: clientError.httpStatus,
+            providerErrorCode: clientError.providerErrorCode,
+            finishReason: clientError.finishReason,
+            schemaRepair: null,
+            usage: clientError.usage ?? emptySemanticUsage(),
+          });
+        }
+        terminal = new SemanticCompactionError(code);
+        if (clientError && isRetryableFailure(code, clientError.httpStatus, clientError.providerErrorCode)
+            && mayRetry()) {
+          continue;
+        }
+        break;
+      }
+
+      // Decoding, repair and the E03-A1 content gate. Every rejection keeps
+      // its attempt observation and may retry only within the B3 set.
+      let decoded: unknown;
+      try {
+        decoded = JSON.parse(content);
+      } catch {
+        recordAttempt({
+          durationMs: elapsed(),
+          outcome: "candidate-rejected",
+          failureCode: "invalid-json",
+          httpStatus: observedHttpStatus,
+          providerErrorCode: null,
+          finishReason,
+          schemaRepair: null,
+          usage,
+        });
+        terminal = new SemanticCompactionError("invalid-json");
+        if (mayRetry()) continue;
+        break;
+      }
+      // Recorded even when the repair succeeds, so what the model got wrong stays visible.
+      const schemaIssue = firstSchemaIssue(decoded);
+      const repaired = schemaIssue ? repairSemanticMemory(decoded, now()) : decoded;
+      const parsed = parseSemanticMemory(repaired);
+      if (!parsed) {
+        recordAttempt({
+          durationMs: elapsed(),
+          outcome: "candidate-rejected",
+          failureCode: "schema-validation",
+          httpStatus: observedHttpStatus,
+          providerErrorCode: null,
+          finishReason,
+          schemaRepair: true,
+          usage,
+        });
+        terminal = new SemanticCompactionError("schema-validation", firstSchemaIssue(repaired));
+        if (mayRetry()) continue;
+        break;
+      }
+      // Evidence must point to messages, not arbitrary session metadata,
+      // compaction checkpoints or the semantic-memory record itself. The hook
+      // supplies the active branch and its messages; standalone callers can also
+      // supply explicit message sources. Membership is not semantic entailment.
+      const knownIds = new Set(
+        [
+          ...options.branchEntries.flatMap((entry) => {
+            const candidate = entry as { type?: unknown; id?: unknown } | null;
+            return candidate?.type === "message" ? [candidate.id] : [];
+          }),
+          ...input.entries.map((entry) => entry.entryId),
+        ].filter((id): id is string => typeof id === "string" && id.length > 0),
+      );
+      const memory = normalizeSemanticMemory(parsed, now(), knownIds);
+      // E03-A1: the structural content gate runs after decode, schema
+      // validation/repair, normalization and evidence filtering, and before any
+      // memory append. A schema-valid empty object repaired to empty memory is a
+      // rejected candidate (E02-C02), not success, and no current state is ever
+      // invented to pass the gate. The hook therefore never appends it.
+      if (!hasSemanticContent(memory)) {
+        recordAttempt({
+          durationMs: elapsed(),
+          outcome: "candidate-rejected",
+          failureCode: "empty-candidate",
+          httpStatus: observedHttpStatus,
+          providerErrorCode: null,
+          finishReason,
+          schemaRepair: Boolean(schemaIssue),
+          usage,
+        });
+        terminal = new SemanticCompactionError("empty-candidate");
+        if (mayRetry()) continue;
+        break;
+      }
+      const rendered = renderSemanticMemory(memory);
+      if (!rendered.trim()) {
+        // Unrenderable is not in the B3 retry set: terminal.
+        recordAttempt({
+          durationMs: elapsed(),
+          outcome: "candidate-rejected",
+          failureCode: "schema-validation",
+          httpStatus: observedHttpStatus,
+          providerErrorCode: null,
+          finishReason,
+          schemaRepair: Boolean(schemaIssue),
+          usage,
+        });
+        terminal = new SemanticCompactionError("schema-validation");
+        break;
+      }
+      // R06: the shared absolute deadline and the linked abort cover response
+      // handling, decoding, validation, normalization and final acceptance.
+      // Timer callbacks cannot run during synchronous processing, so the
+      // wall clock is checked here explicitly: a candidate is only accepted
+      // while the deadline has not expired and the operation is not aborted.
+      // Limit of cancellation: single-threaded JavaScript cannot interrupt a
+      // long synchronous decode; expiry is detected at this boundary instead.
+      if (controller.signal.aborted || Date.now() >= deadlineAt) {
+        // The attempt produced a gate-passing candidate but was not accepted;
+        // the observation is kept and the terminal code preserves it.
+        recordAttempt({
+          durationMs: elapsed(),
+          outcome: "candidate-valid",
+          failureCode: null,
+          httpStatus: observedHttpStatus,
+          providerErrorCode: null,
+          finishReason,
+          schemaRepair: Boolean(schemaIssue),
+          usage,
+        });
+        terminal = new SemanticCompactionError(
+          deadlineExceeded || Date.now() >= deadlineAt ? "timeout" : "aborted",
+        );
+        break;
+      }
+      recordAttempt({
+        durationMs: elapsed(),
+        outcome: "candidate-valid",
+        failureCode: null,
+        httpStatus: observedHttpStatus,
+        providerErrorCode: null,
+        finishReason,
+        // A repair cannot establish truth; it is telemetry only (B3).
+        schemaRepair: Boolean(schemaIssue),
+        usage,
+      });
+      cleanup();
+      return {
+        memory,
+        rendered,
+        ...(schemaIssue ? { schemaIssue } : {}),
+        attempts,
+      };
+    }
+  } finally {
+    cleanup();
   }
-  // Recorded even when the repair succeeds, so what the model got wrong stays visible.
-  const schemaIssue = firstSchemaIssue(decoded);
-  const repaired = schemaIssue ? repairSemanticMemory(decoded, now()) : decoded;
-  const parsed = parseSemanticMemory(repaired);
-  if (!parsed) {
-    throw new SemanticCompactionError("schema-validation", firstSchemaIssue(repaired));
-  }
-  // Evidence must point at real entries: drop IDs the model invented.
-  const knownIds = new Set(
-    [
-      ...options.branchEntries.map((entry) => (entry as { id?: unknown })?.id),
-      ...input.entries.map((entry) => entry.entryId),
-    ].filter((id): id is string => typeof id === "string" && id.length > 0),
-  );
-  const memory = normalizeSemanticMemory(parsed, now(), knownIds);
-  return { memory, rendered: renderSemanticMemory(memory), ...(schemaIssue ? { schemaIssue } : {}) };
+  // Terminal failure: retain every observation, including earlier retry
+  // attempts (C2). The failure code is the last dispatched attempt's code;
+  // an exhausted deadline never overwrites it with an inferred count.
+  if (terminal) throw new SemanticCompactionError(terminal.code, terminal.schemaIssue, attempts);
+  throw new SemanticCompactionError("internal", undefined, attempts);
 };
 
 export const semanticFailureCode = (error: unknown): SemanticFailureCode =>
