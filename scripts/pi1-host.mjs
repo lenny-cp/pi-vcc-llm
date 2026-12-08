@@ -62,6 +62,8 @@ const resolveProvenLkg = (branch, semanticType) => {
       if (typeof report !== 'object' || report === null || Array.isArray(report)) return false;
       if (report.schemaVersion !== 1) return false;
       if (report.compactor !== undefined && report.compactor !== 'pi-vcc') return false;
+      if (report.stage !== undefined && report.stage !== 'prepared') return false;
+      if (report.mode !== undefined && report.mode !== 'deterministic' && report.mode !== 'hybrid') return false;
       const semantic = report.semantic;
       if (typeof semantic !== 'object' || semantic === null) return false;
       if (semantic.status !== 'success') return false;
@@ -503,6 +505,7 @@ export default function () {
       ]);
       await session.prompt('Recover after the aborted compaction.');
       await session.prompt('Continue towards the recovery compaction.');
+      const semanticRequestsBeforeRecovery = semanticRequests.length;
       semanticReply = { choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({
         schemaVersion: 1, updatedAt: '2026-01-01T00:00:00.000Z',
         goals: [], findings: [],
@@ -511,6 +514,24 @@ export default function () {
         rejectedApproaches: [], openQuestions: [], blockers: [], preferences: [],
       }) } }] };
       const recovered = await session.compact('__pi_vcc__');
+      // The recovery request that was ACTUALLY dispatched to the semantic
+      // endpoint must adopt the original Last Known Good memory as its
+      // previous memory and must not carry the uncommitted orphan candidate.
+      // Checking the independent host resolver alone would not prove this.
+      assert.equal(semanticRequests.length, semanticRequestsBeforeRecovery + 1,
+        'the recovery pass dispatched exactly one semantic request');
+      const recoveryRequest = semanticRequests[semanticRequests.length - 1];
+      assert.equal(recoveryRequest.path, '/v1/chat/completions');
+      const recoveryContent = recoveryRequest.body.messages
+        .map(m => typeof m.content === 'string' ? m.content
+          : JSON.stringify(m.content ?? '')).join('\n');
+      const previousBlock = recoveryContent.match(/<previous_memory>\n([\s\S]*?)\n<\/previous_memory>/);
+      assert(previousBlock, 'the recovery request carries a previous_memory block');
+      assert(previousBlock[1].includes('Use synthetic decision A'),
+        'the recovery previous_memory is the original LKG memory (decision-a)');
+      assert(!previousBlock[1].includes('Candidate orphaned by the abort') &&
+        !previousBlock[1].includes('decision-orphan'),
+        'the aborted orphan candidate never enters the recovery previous_memory');
       const recoveryBranch = session.sessionManager.getBranch();
       const recoveryCheckpoint = recoveryBranch.findLast(e => e.type === 'compaction');
       assert.equal(recoveryCheckpoint?.details?.semanticCompaction?.status, 'success',

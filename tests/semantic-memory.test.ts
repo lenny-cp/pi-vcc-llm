@@ -363,6 +363,11 @@ describe("E03-A last-known-good resolution over active ancestry", () => {
       { schemaVersion: 1, semantic: { status: "success", failureCode: "network" } },
       // a report from a different compactor is not a VCC success
       { schemaVersion: 1, compactor: "fabric", semantic: { status: "success" } },
+      // explicitly incompatible stage/mode values are rejected; terse
+      // historical reports omitting these fields stay eligible (separate test)
+      { schemaVersion: 1, stage: "committed", semantic: { status: "success" } },
+      { schemaVersion: 1, mode: "adaptive", semantic: { status: "success" } },
+      { schemaVersion: 1, stage: "prepared", mode: "hybrid", semantic: { status: "success", memory: "stale" } },
       // a version-1 object without the semantic outcome block
       { schemaVersion: 1 },
     ];
@@ -382,13 +387,17 @@ describe("E03-A last-known-good resolution over active ancestry", () => {
     // A complete report v1 as buildCompactionReport emits it for a successful
     // hybrid pass, and a terse historical record, both remain selectable.
     const fullReport = {
+      // stage/mode present with their contract values remain eligible.
       schemaVersion: 1, stage: "prepared", compactor: "pi-vcc", mode: "hybrid",
       triggerHint: "explicit-vcc", contextWindow: 97280, maxOutputTokens: 24576,
       tokensBefore: 60000, tokensBeforeSource: "pi-preparation", tokensAfter: null,
       sourceMessageCount: 30, retainedMessageCount: 4, retainedTokensEstimate: 900,
       retainedTokensSource: "vcc-chars-estimate", summaryChars: 1200,
       cut: { policy: "legacy", maxKeptTokens: 40000, requestedKeepRecentTokens: 20000, compactAll: false },
-      semantic: { status: "success", memory: "fresh", durationMs: 1234, failureCode: null, schemaRepair: false, httpRequests: 1 },
+      // Contract: legacy httpRequests is 0 only for a proven no-request path
+      // (disabled, endpoint-policy, insufficient-context), null otherwise.
+      // A successful hybrid pass ran a request, so the value must be null.
+      semantic: { status: "success", memory: "fresh", durationMs: 1234, failureCode: null, schemaRepair: false, httpRequests: null },
     };
     const branch = [
       memoryEntry("m1", validMemory()),

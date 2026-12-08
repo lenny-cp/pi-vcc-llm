@@ -195,6 +195,10 @@ const provenSemanticSuccess = (entry: Record<string, any>): boolean => {
     if (report.schemaVersion !== 1) return false;
     // Consistency: a report from another compactor is not a VCC success.
     if (report.compactor !== undefined && report.compactor !== "pi-vcc") return false;
+    // Consistency: an explicitly incompatible stage or mode is rejected.
+    // Terse historical reports that simply omit these fields stay eligible.
+    if (report.stage !== undefined && report.stage !== "prepared") return false;
+    if (report.mode !== undefined && report.mode !== "deterministic" && report.mode !== "hybrid") return false;
     const semantic = report.semantic;
     if (typeof semantic !== "object" || semantic === null) return false;
     if (semantic.status !== "success") return false;
