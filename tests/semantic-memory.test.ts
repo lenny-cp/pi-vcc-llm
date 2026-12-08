@@ -27,6 +27,7 @@ const settings: SemanticCompactionSettings = {
   maxThinkingChars: 0,
   maxToolOutputChars: 0,
   failureMode: "vcc-only",
+  maxAttempts: 1,
 };
 
 const validMemory = (): SemanticMemory => ({

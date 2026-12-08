@@ -67,14 +67,98 @@ export type SemanticClientFailure =
   | "response-too-large"
   | "truncated";
 
+// E03-B1: only these provider error codes may ever be copied into telemetry.
+// Unknown provider strings are compared against this list and dropped; the
+// raw provider message is never stored or logged.
+export const PROVIDER_ERROR_ALLOWLIST = ["structured_output_failed"] as const;
+export type ProviderErrorCode = (typeof PROVIDER_ERROR_ALLOWLIST)[number];
+
+export const SEMANTIC_FINISH_REASONS = ["stop", "length", "tool_calls", "content_filter", "other"] as const;
+export type SemanticFinishReason = (typeof SEMANTIC_FINISH_REASONS)[number];
+
+export interface SemanticUsageCounts {
+  /** Provider-reported usage counts; null when missing/invalid. Never derived. */
+  promptTokens: number | null;
+  completionTokens: number | null;
+  totalTokens: number | null;
+}
+
+export const emptySemanticUsage = (): SemanticUsageCounts => ({
+  promptTokens: null,
+  completionTokens: null,
+  totalTokens: null,
+});
+
+const usageCount = (value: unknown): number | null =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+
+/** Extract provider-reported usage verbatim per field (C1: no derivation of a
+ * missing total from components, no assumption that usage equals measured
+ * tokenization). Invalid or missing values stay null. */
+export const extractSemanticUsage = (payload: unknown): SemanticUsageCounts => {
+  const usage = (payload as { usage?: unknown } | null | undefined)?.usage;
+  if (typeof usage !== "object" || usage === null) return emptySemanticUsage();
+  const counts = usage as Record<string, unknown>;
+  return {
+    promptTokens: usageCount(counts.prompt_tokens),
+    completionTokens: usageCount(counts.completion_tokens),
+    totalTokens: usageCount(counts.total_tokens),
+  };
+};
+
+export const mapSemanticFinishReason = (value: unknown): SemanticFinishReason | null => {
+  if (value === "stop" || value === "length" || value === "tool_calls" || value === "content_filter") {
+    return value;
+  }
+  return typeof value === "string" && value.length > 0 ? "other" : null;
+};
+
+/** Best-effort allowlist extraction from a structured error body. Returns null
+ * for anything not exactly on the allowlist; never returns provider text. */
+export const allowlistedProviderErrorCode = (payload: unknown): ProviderErrorCode | null => {
+  const body = payload as { error?: { code?: unknown }; code?: unknown } | null | undefined;
+  const code = body?.error?.code ?? body?.code;
+  return typeof code === "string"
+    && (PROVIDER_ERROR_ALLOWLIST as readonly string[]).includes(code)
+    ? (code as ProviderErrorCode)
+    : null;
+};
+
+export interface SemanticClientErrorDetails {
+  /** True once the local HTTP transport invocation has begun (C2: a dispatched
+   * request is counted even when no HTTP response exists). */
+  dispatched?: boolean;
+  httpStatus?: number | null;
+  providerErrorCode?: ProviderErrorCode | null;
+  finishReason?: SemanticFinishReason | null;
+  /** Provider-reported usage; C2 keeps usage from error responses too. */
+  usage?: SemanticUsageCounts | null;
+}
+
 export class SemanticClientError extends Error {
   readonly code: SemanticClientFailure;
+  readonly dispatched: boolean;
+  readonly httpStatus: number | null;
+  readonly providerErrorCode: ProviderErrorCode | null;
+  readonly finishReason: SemanticFinishReason | null;
+  readonly usage: SemanticUsageCounts | null;
 
-  constructor(code: SemanticClientFailure) {
+  constructor(code: SemanticClientFailure, details: SemanticClientErrorDetails = {}) {
     super(code);
     this.name = "SemanticClientError";
     this.code = code;
+    this.dispatched = details.dispatched ?? false;
+    this.httpStatus = details.httpStatus ?? null;
+    this.providerErrorCode = details.providerErrorCode ?? null;
+    this.finishReason = details.finishReason ?? null;
+    this.usage = details.usage ?? null;
   }
+}
+
+export interface SemanticCompletionResult {
+  content: string;
+  finishReason: SemanticFinishReason | null;
+  usage: SemanticUsageCounts;
 }
 
 export interface SemanticCompletionPrompts {
@@ -95,7 +179,7 @@ export const requestSemanticCompletion = async (options: {
   jsonSchema?: SemanticJsonSchema;
   signal?: AbortSignal;
   fetchImpl?: (url: string, init: RequestInit) => Promise<Response>;
-}): Promise<string> => {
+}): Promise<SemanticCompletionResult> => {
   const controller = new AbortController();
   let timedOut = false;
   const abortFromParent = () => controller.abort();
@@ -115,8 +199,12 @@ export const requestSemanticCompletion = async (options: {
       headers.authorization = `Bearer ${options.settings.apiKey}`;
     }
     let response: Response;
+    // C2: the dispatch boundary. A pre-dispatch abort/policy rejection is not
+    // a request; anything after this point counts as a dispatched attempt.
+    let dispatched = false;
     try {
       if (controller.signal.aborted) throw new SemanticClientError("aborted");
+      dispatched = true;
       response = await (options.fetchImpl ?? httpFetch)(options.settings.endpoint, {
         method: "POST",
         headers,
@@ -151,31 +239,68 @@ export const requestSemanticCompletion = async (options: {
         }),
       });
     } catch (error) {
-      if (timedOut) throw new SemanticClientError("timeout");
-      if (controller.signal.aborted) throw new SemanticClientError("aborted");
-      if (error instanceof SemanticClientError) throw error;
-      throw new SemanticClientError("network");
+      if (timedOut) throw new SemanticClientError("timeout", { dispatched });
+      if (controller.signal.aborted) throw new SemanticClientError("aborted", { dispatched });
+      if (error instanceof SemanticClientError) {
+        // Any error surfacing from fetchImpl means the transport was
+        // invoked: preserve its classification and mark it dispatched.
+        throw new SemanticClientError(error.code, {
+          dispatched: true,
+          httpStatus: error.httpStatus,
+          providerErrorCode: error.providerErrorCode,
+          finishReason: error.finishReason,
+        });
+      }
+      throw new SemanticClientError("network", { dispatched });
     }
-    if (timedOut) throw new SemanticClientError("timeout");
-    if (controller.signal.aborted) throw new SemanticClientError("aborted");
-    if (!response.ok) throw new SemanticClientError("http");
+    const httpStatus = response.status;
+    if (timedOut) throw new SemanticClientError("timeout", { dispatched: true, httpStatus });
+    if (controller.signal.aborted) throw new SemanticClientError("aborted", { dispatched: true, httpStatus });
+    if (!response.ok) {
+      // B1: classify the HTTP status and copy only an allowlisted provider
+      // error code. The raw body/message is parsed only to compare against
+      // the allowlist and is never stored.
+      let providerErrorCode: ProviderErrorCode | null = null;
+      // C2: usage from error responses with valid usage counts is preserved;
+      // the raw body itself is parsed only for the allowlist and usage, and
+      // is never stored.
+      let errorUsage: SemanticUsageCounts | null = null;
+      try {
+        const body: unknown = await response.json();
+        providerErrorCode = allowlistedProviderErrorCode(body);
+        errorUsage = extractSemanticUsage(body);
+      } catch {
+        // A bodyless or malformed error body simply has no known code.
+      }
+      throw new SemanticClientError("http", {
+        dispatched: true, httpStatus, providerErrorCode, usage: errorUsage,
+      });
+    }
 
     let payload: unknown;
     try {
       payload = await response.json();
     } catch {
-      throw new SemanticClientError("empty-response");
+      throw new SemanticClientError("empty-response", { dispatched: true, httpStatus });
     }
-    if (timedOut) throw new SemanticClientError("timeout");
-    if (controller.signal.aborted) throw new SemanticClientError("aborted");
+    if (timedOut) throw new SemanticClientError("timeout", { dispatched: true, httpStatus });
+    if (controller.signal.aborted) throw new SemanticClientError("aborted", { dispatched: true, httpStatus });
     const choice = (payload as any)?.choices?.[0];
+    const finishReason = mapSemanticFinishReason(choice?.finish_reason);
     // A length stop means cut-off JSON; name it instead of surfacing invalid-json.
-    if (choice?.finish_reason === "length") throw new SemanticClientError("truncated");
+    // C2 keeps provider-reported usage from these responses when present.
+    if (choice?.finish_reason === "length") {
+      throw new SemanticClientError("truncated", {
+        dispatched: true, httpStatus, finishReason: "length", usage: extractSemanticUsage(payload),
+      });
+    }
     const content = choice?.message?.content;
     if (typeof content !== "string" || !content.trim()) {
-      throw new SemanticClientError("empty-response");
+      throw new SemanticClientError("empty-response", {
+        dispatched: true, httpStatus, finishReason, usage: extractSemanticUsage(payload),
+      });
     }
-    return content;
+    return { content, finishReason, usage: extractSemanticUsage(payload) };
   } finally {
     clearTimeout(timeout);
     options.signal?.removeEventListener("abort", abortFromParent);

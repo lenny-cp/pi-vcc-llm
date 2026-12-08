@@ -18,6 +18,7 @@ const defaults = {
   includeToolMetadata: true,
   maxThinkingChars: 0,
   maxToolOutputChars: 0,
+  maxAttempts: 1,
   failureMode: "vcc-only",
 };
 
@@ -57,6 +58,15 @@ describe("semantic compaction settings", () => {
     expect(settings.disableThinking).toBe(false);
     expect(settings.includeToolMetadata).toBe(false);
     expect(settings.failureMode).toBe("vcc-only");
+  });
+
+  test("accepts maxAttempts 2 and normalizes every other value to 1", () => {
+    writeFileSync(configPath, JSON.stringify({ semanticCompaction: { maxAttempts: 2 } }));
+    expect(loadSettings().semanticCompaction.maxAttempts).toBe(2);
+    for (const invalid of [0, 3, -1, 1.5, "2", true, null, {}]) {
+      writeFileSync(configPath, JSON.stringify({ semanticCompaction: { maxAttempts: invalid } }));
+      expect(loadSettings().semanticCompaction.maxAttempts).toBe(1);
+    }
   });
 
   test("replaces invalid values with safe defaults", () => {

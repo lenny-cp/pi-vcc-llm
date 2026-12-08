@@ -311,6 +311,9 @@ export default function () {
     const semanticType = 'pi-vcc-semantic-memory-v1';
     const semanticRequests = [];
     let semanticReply;
+    // Queue of {status, reply} responses consumed per dispatched request;
+    // empty queue falls back to the 200 semanticReply used by earlier scenarios.
+    const semanticQueue = [];
     const semanticServer = createServer((req, res) => {
       let body = '';
       req.setEncoding('utf8');
@@ -319,7 +322,9 @@ export default function () {
         try {
           semanticRequests.push({ path: req.url, method: req.method, body: JSON.parse(body) });
           res.setHeader('content-type', 'application/json');
-          res.end(JSON.stringify(semanticReply));
+          const queued = semanticQueue.shift();
+          res.statusCode = queued ? queued.status : 200;
+          res.end(JSON.stringify(queued ? queued.reply : semanticReply));
         } catch {
           res.statusCode = 400;
           res.end('{}');
@@ -332,9 +337,10 @@ export default function () {
         semanticServer.listen(0, '127.0.0.1', ok);
       });
       const endpoint = 'http://127.0.0.1:' + semanticServer.address().port + '/v1/chat/completions';
-      const semanticConfig = enabled => writeFileSync(vccConfigPath, JSON.stringify({
+      const semanticConfig = (enabled, maxAttempts) => writeFileSync(vccConfigPath, JSON.stringify({
         overrideDefaultCompaction: true, debug: false,
-        semanticCompaction: { enabled, endpoint, timeoutMs: 2000, maxOutputTokens: 512 },
+        semanticCompaction: { enabled, endpoint, timeoutMs: 2000, maxOutputTokens: 512,
+          ...(maxAttempts ? { maxAttempts } : {}) },
       }));
       semanticConfig(true);
       faux.setResponses([
@@ -546,6 +552,116 @@ export default function () {
       assert(recovered.summary.includes('Recovered decision after the abort'),
         'the recovery summary renders the new memory');
 
+      // E03-B2/B3 on the real 1.8.0 lifecycle: an allowlisted 502 is retried
+      // exactly once with the identical request; the second candidate becomes
+      // the new committed memory and the attempt telemetry is persisted in the
+      // real compaction checkpoint.
+      faux.setResponses([
+        fauxAssistantMessage('Work before the bounded-retry control.'),
+        fauxAssistantMessage('More work before the bounded-retry control.'),
+      ]);
+      await session.prompt('Prepare the bounded-retry control.');
+      await session.prompt('Continue towards the bounded-retry control.');
+      const retryEvidence = [...session.sessionManager.getBranch()].reverse().find(
+        e => e.type === 'message' && e.message.role === 'user' &&
+          JSON.stringify(e.message.content).includes('Prepare the bounded-retry control'));
+      assert(retryEvidence, 'bounded-retry evidence entry must be a real session entry');
+      semanticConfig(true, 2);
+      const semanticRequestsBeforeRetry = semanticRequests.length;
+      semanticQueue.push(
+        { status: 502, reply: { error: { code: 'structured_output_failed',
+          message: 'SECRET provider detail' } } },
+        { status: 200, reply: { usage: { prompt_tokens: 11, completion_tokens: 22, total_tokens: 33 },
+          choices: [{ finish_reason: 'stop',
+          message: { content: JSON.stringify({
+            schemaVersion: 1, updatedAt: '2026-01-01T00:00:00.000Z',
+            goals: [], findings: [],
+            decisions: [{ id: 'decision-retry', decision: 'Retried decision after a structured-output failure',
+              status: 'active', evidenceEntryIds: [retryEvidence.id] }],
+            rejectedApproaches: [], openQuestions: [], blockers: [], preferences: [],
+          }) } }] } },
+      );
+      const retried = await session.compact('__pi_vcc__');
+      assert.equal(semanticRequests.length, semanticRequestsBeforeRetry + 2,
+        'the bounded retry dispatched exactly two attempts');
+      const retryRequest1 = semanticRequests[semanticRequests.length - 2];
+      const retryRequest2 = semanticRequests[semanticRequests.length - 1];
+      assert.deepEqual(retryRequest1.body, retryRequest2.body,
+        'the retry re-dispatches the identical request from the same previous good memory');
+      const retryContent = retryRequest2.body.messages
+        .map(m => typeof m.content === 'string' ? m.content
+          : JSON.stringify(m.content ?? '')).join('\n');
+      assert(retryContent.includes('Recovered decision after the abort'),
+        'the retry request carries the last committed memory as previous memory');
+      assert(retried.summary.includes('Retried decision after a structured-output failure'),
+        'the retried candidate is rendered into the summary');
+      const retryBranch = session.sessionManager.getBranch();
+      const retryCheckpoint = retryBranch.findLast(e => e.type === 'compaction');
+      assert.equal(retryCheckpoint?.details?.semanticCompaction?.status, 'success');
+      const retryAttempts = retryCheckpoint?.details?.report?.semanticAttempts;
+      assert.equal(retryAttempts?.schemaVersion, 1);
+      assert.equal(retryAttempts?.requestCount, 2);
+      assert.equal(retryAttempts?.attempts?.length, 2);
+      assert.equal(retryAttempts?.candidateDisposition, 'accepted-for-commit');
+      // The first attempt had an error body without usage: incomplete coverage.
+      assert.equal(retryAttempts?.usageComplete, false);
+      assert.equal(retryAttempts?.attempts?.[0]?.ordinal, 1);
+      assert.equal(retryAttempts?.attempts?.[0]?.outcome, 'request-failed');
+      assert.equal(retryAttempts?.attempts?.[0]?.failureCode, 'http');
+      assert.equal(retryAttempts?.attempts?.[0]?.httpStatus, 502);
+      assert.equal(retryAttempts?.attempts?.[0]?.providerErrorCode, 'structured_output_failed');
+      assert.equal(retryAttempts?.attempts?.[0]?.finishReason, null);
+      assert.equal(retryAttempts?.attempts?.[0]?.schemaRepair, null);
+      assert.equal(retryAttempts?.attempts?.[0]?.usage?.totalTokens, null);
+      assert.equal(retryAttempts?.attempts?.[1]?.ordinal, 2);
+      assert.equal(retryAttempts?.attempts?.[1]?.outcome, 'candidate-valid');
+      assert.equal(retryAttempts?.attempts?.[1]?.httpStatus, 200);
+      assert.equal(retryAttempts?.attempts?.[1]?.finishReason, 'stop');
+      assert.deepEqual(retryAttempts?.attempts?.[1]?.usage,
+        { promptTokens: 11, completionTokens: 22, totalTokens: 33 });
+      assert.equal(retryCheckpoint?.details?.report?.semantic?.memory, 'fresh');
+      assert.equal(retryCheckpoint?.details?.report?.semantic?.httpRequests, null,
+        'the legacy httpRequests field stays unfaked');
+      assert.equal(resolveProvenLkg(retryBranch, semanticType)?.decisions?.[0]?.id, 'decision-retry',
+        'the retried candidate becomes the new Last Known Good');
+      assert(!JSON.stringify(retryCheckpoint?.details).includes('SECRET'),
+        'no raw provider text leaks into the persisted report');
+
+      // E03-B terminal control on the real host: a 502 whose provider code is
+      // NOT allowlisted is terminal even with maxAttempts 2 — one dispatch,
+      // no retry loop, stale Last Known Good retained.
+      faux.setResponses([
+        fauxAssistantMessage('Work before the terminal-error control.'),
+        fauxAssistantMessage('More work before the terminal-error control.'),
+      ]);
+      await session.prompt('Prepare the terminal-error control.');
+      await session.prompt('Continue towards the terminal-error control.');
+      const semanticRequestsBeforeTerminal = semanticRequests.length;
+      semanticQueue.push({ status: 502, reply: { error: { code: 'gateway_blowoff',
+        message: 'SECRET terminal detail' } } });
+      const terminalResult = await session.compact('__pi_vcc__');
+      assert.equal(semanticRequests.length, semanticRequestsBeforeTerminal + 1,
+        'a non-allowlisted 502 is terminal: no second attempt');
+      const terminalBranch = session.sessionManager.getBranch();
+      const terminalCheckpoint = terminalBranch.findLast(e => e.type === 'compaction');
+      assert.equal(terminalCheckpoint?.details?.semanticCompaction?.status, 'failed');
+      assert.equal(terminalCheckpoint?.details?.semanticCompaction?.failureCode, 'http');
+      assert.equal(terminalCheckpoint?.details?.report?.semantic?.memory, 'stale');
+      const terminalAttempts = terminalCheckpoint?.details?.report?.semanticAttempts;
+      assert.equal(terminalAttempts?.requestCount, 1);
+      assert.equal(terminalAttempts?.candidateDisposition, 'rejected');
+      assert.equal(terminalAttempts?.attempts?.[0]?.outcome, 'request-failed');
+      assert.equal(terminalAttempts?.attempts?.[0]?.failureCode, 'http');
+      assert.equal(terminalAttempts?.attempts?.[0]?.httpStatus, 502);
+      assert.equal(terminalAttempts?.attempts?.[0]?.providerErrorCode, null,
+        'a non-allowlisted provider code is never copied into telemetry');
+      assert(terminalResult.summary.includes('may be outdated'),
+        'the terminal failure marks the retained memory stale');
+      assert(terminalResult.summary.includes('Retried decision after a structured-output failure'),
+        'the terminal failure retains the last committed memory');
+      assert(!JSON.stringify(terminalCheckpoint?.details).includes('SECRET'),
+        'no raw provider text leaks into the terminal-failure report');
+
       semanticConfig(false);
       faux.setResponses([
         fauxAssistantMessage('Deterministic continuation.'),
@@ -556,10 +672,10 @@ export default function () {
       const beforeDisabledCalls = faux.state.callCount;
       await session.compact('__pi_vcc__');
       assert.equal(faux.state.callCount, beforeDisabledCalls);
-      assert.equal(semanticRequests.length, 5,
-        'disabled mode makes no semantic request (success, truncated, empty-candidate, abort, recovery)');
+      assert.equal(semanticRequests.length, 8,
+        'disabled mode makes no semantic request (success, truncated, empty-candidate, abort, recovery, retry x2, terminal-error)');
       console.log(JSON.stringify({ semanticLifecycle: 'pass', pi: sdk.VERSION,
-        requests: semanticRequests.length, outcomes: ['success', 'truncated', 'empty-candidate', 'abort-orphan', 'recovery', 'disabled'] }));
+        requests: semanticRequests.length, outcomes: ['success', 'truncated', 'empty-candidate', 'abort-orphan', 'recovery', 'retry-success', 'terminal-error', 'disabled'] }));
     } finally {
       writeFileSync(vccConfigPath, JSON.stringify({ overrideDefaultCompaction: true, debug: false, semanticCompaction: { enabled: false } }));
       if (semanticServer.listening) {

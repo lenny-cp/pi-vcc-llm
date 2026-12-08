@@ -23,13 +23,14 @@ const settings: SemanticCompactionSettings = {
   maxThinkingChars: 0,
   maxToolOutputChars: 0,
   failureMode: "vcc-only",
+  maxAttempts: 1,
 };
 const prompts = { system: "system", user: "user" };
 
 describe("OpenAI-compatible semantic client", () => {
   test("sends chat completions parameters and optional bearer auth", async () => {
     let captured: { url?: string; init?: RequestInit } = {};
-    const content = await requestSemanticCompletion({
+    const { content } = await requestSemanticCompletion({
       settings,
       model: "active-model",
       prompts,

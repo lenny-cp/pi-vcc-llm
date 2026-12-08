@@ -8,7 +8,7 @@ const settings: SemanticCompactionSettings = {
   enabled: true, endpoint: "http://localhost/v1/chat/completions",
   apiKey: "", timeoutMs: 1000, maxInputChars: 80000, maxOutputTokens: 1600,
   temperature: 0.1, disableThinking: true, includeToolMetadata: true,
-  maxThinkingChars: 0, maxToolOutputChars: 0, failureMode: "vcc-only",
+  maxThinkingChars: 0, maxToolOutputChars: 0, maxAttempts: 1, failureMode: "vcc-only",
 };
 const known = new Set(scenario.map(e => e.entryId));
 const branch = scenario.map(e => ({ id: e.entryId, type: "message", message: e.message }));

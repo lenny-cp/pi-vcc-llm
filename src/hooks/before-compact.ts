@@ -12,7 +12,12 @@ import {
 } from "../core/codex-output-limit";
 import { loadSettings, getModelThreshold, resolveSemanticEndpoint, type PiVccSettings } from "../core/settings";
 import { resolveContextBudget } from "../core/context-budget";
-import { buildCompactionReport, type TriggerHint } from "../core/compaction-report";
+import {
+  buildCompactionReport,
+  buildSemanticAttempts,
+  type SemanticAttemptV1,
+  type TriggerHint,
+} from "../core/compaction-report";
 import { triggerInvisibleContinue } from "../core/invisible-continue";
 import { isProactiveTriggerActive } from "./proactive-threshold";
 import { countPiVccCompactionsFromSession, ordinalSuffix } from "../core/compaction-count";
@@ -22,6 +27,7 @@ import {
   SemanticCompactionError,
   renderPreviousSemanticMemory,
   runSemanticCompaction,
+  semanticAttemptObservations,
   semanticFailureCode,
   stripSemanticSummary,
 } from "../semantic/memory";
@@ -817,6 +823,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
       finalSummary: string,
       semanticCompaction?: PiVccCompactionDetails["semanticCompaction"],
       staleMemory = false,
+      semanticAttempts?: ReturnType<typeof buildSemanticAttempts>,
     ) => ({
       compaction: {
         summary: finalSummary,
@@ -828,6 +835,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
             summaryChars: finalSummary.length,
             semantic: semanticCompaction,
             staleMemory,
+            semanticAttempts,
           }),
         },
         tokensBefore: preparation.tokensBefore,
@@ -866,7 +874,12 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
         signal: (event as any).signal,
       });
     };
-    return runSemanticPass().then(({ memory, rendered, schemaIssue }) => {
+    // E03-C2: observations of dispatched attempts, kept separately so the
+    // abort/persistence window after a valid candidate can still be reported.
+    let observedAttempts: SemanticAttemptV1[] = [];
+    return runSemanticPass().then((pass) => {
+      const { memory, rendered, schemaIssue } = pass;
+      observedAttempts = pass.attempts;
       // E03-A4: the append below is preparation, not an atomic commit with
       // Pi's checkpoint. Re-check the parent abort signal so a cancellation
       // that arrived during the semantic request cannot append an uncommitted
@@ -889,9 +902,19 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
         ...(schemaIssue ? { schemaIssue } : {}),
         durationMs: Date.now() - semanticStartedAt,
       };
-      return finish(`${rendered}\n\n---\n\n${summary}`, semanticCompaction);
+      return finish(`${rendered}\n\n---\n\n${summary}`, semanticCompaction, false,
+        buildSemanticAttempts(observedAttempts, "accepted-for-commit"));
     }).catch((error: unknown) => {
       const failureCode = semanticFailureCode(error);
+      // Disposition describes the hook outcome only (C2): a valid candidate
+      // whose append failed is persistence-failed, an unappended or rejected
+      // candidate with dispatches is rejected, and pre-dispatch exits are no-candidate.
+      const attempts = observedAttempts.length > 0 ? observedAttempts : semanticAttemptObservations(error);
+      const disposition = failureCode === "persistence"
+        ? "persistence-failed" as const
+        : attempts.length === 0
+          ? "no-candidate" as const
+          : "rejected" as const;
       const previous = renderPreviousSemanticMemory(branchEntries as any[]);
       try {
         ctx?.ui?.notify?.(
@@ -907,7 +930,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
           ? { schemaIssue: error.schemaIssue }
           : {}),
         durationMs: Date.now() - semanticStartedAt,
-      }, Boolean(previous));
+      }, Boolean(previous), buildSemanticAttempts(attempts, disposition));
     });
   });
 

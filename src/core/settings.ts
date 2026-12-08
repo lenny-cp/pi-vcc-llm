@@ -121,6 +121,13 @@ export interface SemanticCompactionSettings {
    * none. Filled last, output leaving the context with this compaction first.
    */
   maxToolOutputChars: number;
+  /**
+   * E03-B2: total structured-output attempts per semantic operation.
+   * Integer 1 (default) or 2; any other value normalizes to 1. With 2, at
+   * most one additional attempt may follow an eligible retryable failure,
+   * sharing the same absolute timeout deadline and parent abort signal.
+   */
+  maxAttempts: number;
   failureMode: "vcc-only";
 }
 
@@ -171,6 +178,7 @@ const DEFAULT_SEMANTIC_COMPACTION_SETTINGS: SemanticCompactionSettings = {
   includeToolMetadata: true,
   maxThinkingChars: 0,
   maxToolOutputChars: 0,
+  maxAttempts: 1,
   failureMode: "vcc-only",
 };
 
@@ -241,6 +249,9 @@ const normalizeSemanticCompactionSettings = (
       max: 1000000,
       integer: true,
     }),
+    // E03-B2: only the exact integers 1 and 2 are valid; everything else,
+    // including 1.5, 0, 3 or strings, falls back to the single-attempt default.
+    maxAttempts: candidate.maxAttempts === 2 ? 2 : 1,
     failureMode: "vcc-only",
   };
 };
