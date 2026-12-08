@@ -56,3 +56,11 @@ CI run [47541376749](https://github.com/lenny-cp/pi-vcc-llm/actions/runs/4754137
 ## E02 follow-up / E03
 
 Local Pi 1.8.0 deterministic and hybrid smoke and real-workload compactions were observed. Native automatic compaction was used; this does not establish competing VCC proactive-trigger arbitration or Pi 1.5.0 real-engine acceptance. [E03](lim-e03-spec.md) requires dual-version host lifecycle evidence for memory/checkpoint correlation and orphan/cancel behavior; retain the frozen compatibility matrix.
+
+## E03-A implementation status (feature/e03-reliable-bounded-vcc, offline)
+
+E03-A (Last Known Good Memory Integrity) is implemented on the feature branch on top of baseline 931e373: a structural content gate rejects empty candidates as failed/empty-candidate before any append (E02-C02 negative controls now pass), the hook re-checks the parent abort signal before appending, and Last Known Good memory resolves only over the active ancestry via the direct-parent relation between a persisted VCC compaction with a proven semantic success and its memory entry. Invalid, empty, orphan and failed candidates are ignored; there is no timestamp inference, no cross-fork lookup and no old-JSONL rewrite.
+
+Verification in this offline environment: the real Pi 1.8.0 host lifecycle probe (scripts/pi1-host.mjs) proves the parent relation on the committed checkpoint (compaction.parentId === memory entry id) and the full empty-candidate rejection with stale LKG retention. Unit-level controls cover orphan candidates, abort-during-request, legacy/unknown report versions and fork isolation.
+
+Pi 1.5.0 could not be re-verified here: the 1.5.0 SDK packages are not installed and no network access exists, so the direct-parent relation is unconfirmed for that version. The resolver therefore fails closed on unproven records (no inferred fresh memory; deterministic compaction remains correct). Re-running the host lifecycle against the retained 1.5.0 pair (compat/pi-1.5.0) stays an open gate. This environment also lacks bun/vitest/tsc; the bun:test suite ran unmodified on a local Node runner shim (scripts/node-runner), 497/498 with the single pre-existing SDK 1.8.0 Agent/stream-function failure that also fails on the baseline commit.

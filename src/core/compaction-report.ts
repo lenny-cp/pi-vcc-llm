@@ -6,6 +6,8 @@ export type TriggerHint = "explicit-vcc" | "codex-output-limit" | "codex-context
   | "vcc-request-pending" | "unspecified";
 
 export type SemanticOutcome = {
+  /** "empty" is a legacy outcome retained for historical report readers;
+   * since E03-A the hook rejects empty candidates as failed/empty-candidate. */
   status: "success" | "empty" | "failed";
   durationMs: number;
   failureCode?: string;

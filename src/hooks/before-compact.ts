@@ -867,18 +867,29 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
       });
     };
     return runSemanticPass().then(({ memory, rendered, schemaIssue }) => {
+      // E03-A4: the append below is preparation, not an atomic commit with
+      // Pi's checkpoint. Re-check the parent abort signal so a cancellation
+      // that arrived during the semantic request cannot append an uncommitted
+      // candidate. If an abort still lands between this append and Pi's
+      // appendCompaction, the candidate stays an orphan and the
+      // last-known-good resolver never selects it (no LKG from timestamps).
+      // runSemanticCompaction already rejected empty candidates (E03-A1), so
+      // a success outcome here always has renderable content; legacy readers
+      // keep supporting the historical "empty" status, but new outcomes never
+      // emit it.
+      if ((event as any).signal?.aborted) throw new SemanticCompactionError("aborted");
       try {
         pi.appendEntry(SEMANTIC_MEMORY_CUSTOM_TYPE, memory);
       } catch {
         throw new SemanticCompactionError("persistence");
       }
       const semanticCompaction = {
-        status: rendered ? "success" as const : "empty" as const,
+        status: "success" as const,
         model: semanticModel,
         ...(schemaIssue ? { schemaIssue } : {}),
         durationMs: Date.now() - semanticStartedAt,
       };
-      return finish(rendered ? `${rendered}\n\n---\n\n${summary}` : summary, semanticCompaction);
+      return finish(`${rendered}\n\n---\n\n${summary}`, semanticCompaction);
     }).catch((error: unknown) => {
       const failureCode = semanticFailureCode(error);
       const previous = renderPreviousSemanticMemory(branchEntries as any[]);

@@ -23,7 +23,10 @@ export interface PiVccCompactionDetails {
   keptCount?: number;
   /** Estimated token count of kept tail */
   keptTokensEst?: number;
-  /** Outcome of the optional semantic memory pass. */
+  /** Outcome of the optional semantic memory pass. "empty" is legacy only:
+   * since E03-A, empty candidates are rejected before append (report status
+   * "failed", failureCode "empty-candidate"); the status remains in the type
+   * so historical readers keep supporting it. */
   semanticCompaction?: {
     status: "success" | "empty" | "failed";
     model?: string;

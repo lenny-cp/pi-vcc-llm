@@ -49,6 +49,25 @@ const aiUrl = pathToFileURL(join(dirname(aiPackage), aiManifest.exports['./compa
 const ai = await import(aiUrl);
 const { fauxProvider, fauxAssistantMessage, fauxToolCall, getCurrentTools } = ai;
 
+// Independent re-implementation of the E03-A provenance rule for host-level
+// verification: a memory is Last Known Good only when a persisted VCC
+// compaction with a proven semantic success directly parents it.
+const resolveProvenLkg = (branch, semanticType) => {
+  const byId = new Map(branch.filter(e => e.id).map(e => [e.id, e]));
+  for (let i = branch.length - 1; i >= 0; i--) {
+    const entry = branch[i];
+    if (entry?.type !== 'compaction' || entry.details?.compactor !== 'pi-vcc') continue;
+    const report = entry.details?.report;
+    const proven = report && typeof report === 'object'
+      ? report.schemaVersion === 1 && report.semantic?.status === 'success'
+      : entry.details?.semanticCompaction?.status === 'success';
+    if (!proven) continue;
+    const parent = entry.parentId ? byId.get(entry.parentId) : undefined;
+    if (parent?.type === 'custom' && parent.customType === semanticType) return parent.data;
+  }
+  return null;
+};
+
 test(expectedPiVersion + ': load, declarations, native nested validation/results, refresh and shutdown', { timeout: 30000 }, async () => {
   assert.equal(JSON.parse(readFileSync(join(sdk.getPackageDir(), 'package.json'), 'utf8')).version, expectedPiVersion);
   if (manifest.name === 'pi-namespace') writeFileSync(join(root, '.pi/namespace.json'), JSON.stringify({ builtinNamespace: 'fs', separator: '__' }));
@@ -342,6 +361,10 @@ export default function () {
       assert(stored, 'semantic state is persisted on the active session lineage');
       assert.equal(stored.data.decisions[0].id, 'decision-a');
       assert.deepEqual(stored.data.decisions[0].evidenceEntryIds, [evidence.id]);
+      // E03-A3 on the real 1.8.0 lifecycle: the committed compaction must
+      // carry the memory entry as its direct parent, the proven LKG link.
+      assert.equal(hybridCheckpoint.parentId, stored.id,
+        'compaction directly parents the persisted semantic memory (proven LKG link)');
 
       faux.setResponses([
         fauxAssistantMessage('Continuing after hybrid compaction.'),
@@ -365,6 +388,40 @@ export default function () {
       assert.equal(failedBranch.filter(e => e.type === 'custom' && e.customType === semanticType).length, 1,
         'failed pass does not persist replacement memory');
 
+      // E02-C02 negative control on the real host: HTTP 200 whose content
+      // repairs to a formally valid but empty object. It must be rejected as
+      // empty-candidate, keep the Last Known Good memory (still reachable via
+      // the proven parent link from before the failed passes) and never emit
+      // the legacy "empty" status.
+      faux.setResponses([
+        fauxAssistantMessage('Synthetic turn before the empty-candidate control.'),
+        fauxAssistantMessage('Second synthetic turn before the control.'),
+      ]);
+      await session.prompt('Prepare the empty-candidate negative control.');
+      await session.prompt('Continue towards the negative control.');
+      semanticReply = { choices: [{ finish_reason: 'stop', message: { content: '{}' } }] };
+      const beforeEmptyCalls = faux.state.callCount;
+      const emptyResult = await session.compact('__pi_vcc__');
+      assert.equal(faux.state.callCount, beforeEmptyCalls, 'no native model call for the rejected candidate');
+      assert.equal(semanticRequests.length, 3, 'the empty candidate used exactly one semantic request');
+      assert.notEqual(emptyResult.summary, undefined);
+      const emptyBranch = session.sessionManager.getBranch();
+      const emptyCheckpoint = emptyBranch.findLast(e => e.type === 'compaction');
+      assert.equal(emptyCheckpoint?.details?.semanticCompaction?.status, 'failed',
+        'empty candidate is a failure, never the legacy empty status');
+      assert.equal(emptyCheckpoint?.details?.semanticCompaction?.failureCode, 'empty-candidate');
+      assert.equal(emptyCheckpoint?.details?.report?.semantic?.memory, 'stale',
+        'Last Known Good memory survives an empty candidate');
+      assert(emptyResult.summary.includes('Use synthetic decision A'),
+        'Last Known Good content is retained in the stale rendering');
+      assert(emptyResult.summary.includes('may be outdated'),
+        'retained Last Known Good memory is marked stale');
+      assert.equal(emptyBranch.filter(e => e.type === 'custom' && e.customType === semanticType).length, 1,
+        'rejected empty candidate is never persisted');
+      const linkedLkg = resolveProvenLkg(emptyBranch, semanticType);
+      assert.equal(linkedLkg?.decisions?.[0]?.id, 'decision-a',
+        'the proven LKG link still resolves decision-a through the pre-failure compaction');
+
       semanticConfig(false);
       faux.setResponses([
         fauxAssistantMessage('Deterministic continuation.'),
@@ -375,9 +432,9 @@ export default function () {
       const beforeDisabledCalls = faux.state.callCount;
       await session.compact('__pi_vcc__');
       assert.equal(faux.state.callCount, beforeDisabledCalls);
-      assert.equal(semanticRequests.length, 2, 'disabled mode makes no semantic request');
+      assert.equal(semanticRequests.length, 3, 'disabled mode makes no semantic request');
       console.log(JSON.stringify({ semanticLifecycle: 'pass', pi: sdk.VERSION,
-        requests: semanticRequests.length, outcomes: ['success', 'truncated', 'disabled'] }));
+        requests: semanticRequests.length, outcomes: ['success', 'truncated', 'empty-candidate', 'disabled'] }));
     } finally {
       writeFileSync(vccConfigPath, JSON.stringify({ overrideDefaultCompaction: true, debug: false, semanticCompaction: { enabled: false } }));
       if (semanticServer.listening) {

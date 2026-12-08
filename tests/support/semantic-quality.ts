@@ -32,6 +32,54 @@ export const expectedMemory = (): SemanticMemory => ({
   goals: [], openQuestions: [], blockers: [], preferences: [],
 });
 
+/** A5 transition fixture: a legitimate task transition after two successful
+ * updates. The completed goal is closed (not deleted), the next action moves
+ * on, and the still-active decision plus the rejected alternative must be
+ * retained. */
+export const transition = {
+  closedGoal: "Run the local integration test",
+  nextAction: "Prepare the release notes",
+} as const;
+
+export const transitionScenario = [
+  { entryId: "u4", message: { role: "user", content: "The local integration test passed. Close that goal; the next goal is preparing the release notes. Keep the adapter B decision and the rejection of adapter A." } },
+  { entryId: "a4", message: { role: "assistant", content: "Goal closed; preparing the release notes next." } },
+];
+
+export const transitionMemory = (): SemanticMemory => ({
+  schemaVersion: 1,
+  updatedAt: "2026-02-03T00:00:00.000Z",
+  currentState: {
+    summary: "Adapter B integration validated; release notes pending",
+    lastValidatedResult: expected.finding,
+    nextAction: transition.nextAction,
+    evidenceEntryIds: ["u4"],
+  },
+  goals: [{ id: "integration-test", text: transition.closedGoal, status: "completed", evidenceEntryIds: ["u3", "u4"] }],
+  decisions: [{ id: "adapter-b", decision: expected.decision, status: "active", evidenceEntryIds: ["u2"] }],
+  rejectedApproaches: [{ id: "adapter-a", approach: expected.rejected, reason: "Requires network access", evidenceEntryIds: ["u2"] }],
+  findings: [{ id: "offline", text: expected.finding, evidenceEntryIds: ["t1"] }],
+  openQuestions: [], blockers: [], preferences: [],
+});
+
+export function checkTransition(memory: SemanticMemory, knownMessageIds: ReadonlySet<string>) {
+  const closedGoals = memory.goals.filter(g => g.text === transition.closedGoal);
+  const active = memory.decisions.find(d => d.decision === expected.decision && d.status === "active");
+  const items = [
+    ...(memory.currentState ? [memory.currentState] : []),
+    ...memory.decisions, ...memory.rejectedApproaches, ...memory.findings, ...memory.goals,
+    ...memory.openQuestions, ...memory.blockers, ...memory.preferences,
+  ];
+  return {
+    completedGoalClosed: closedGoals.length > 0 && closedGoals.every(g => g.status === "completed"),
+    nextActionAdvanced: memory.currentState?.nextAction === transition.nextAction,
+    activeDecisionRetained: Boolean(active),
+    rejectedRetained: memory.rejectedApproaches.some(d => d.approach === expected.rejected) &&
+      !memory.decisions.some(d => d.decision === expected.rejected && d.status === "active"),
+    evidenceMembership: items.every(item => (item.evidenceEntryIds ?? []).every(id => knownMessageIds.has(id))),
+  };
+}
+
 export function checkMemory(memory: SemanticMemory, knownMessageIds: ReadonlySet<string>) {
   const active = memory.decisions.find(d => d.decision === expected.decision && d.status === "active");
   const finding = memory.findings.find(f => f.text === expected.finding);

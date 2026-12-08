@@ -21,23 +21,40 @@ import {
 export const SEMANTIC_MEMORY_CUSTOM_TYPE = "pi-vcc-semantic-memory-v1";
 const SEMANTIC_SUMMARY_MARKER = "<!-- pi-vcc-semantic:v1 -->";
 
+// E03-A lifecycle: the hook's memory append is preparation, not an atomic
+// commit with Pi's checkpoint. In the verified Pi 1.8.0 SDK lifecycle
+// (agent-session.js: the session_before_compact handler returns, an abort
+// check runs, then appendCompaction persists with parentId = the current
+// leaf, which the hook's appendCustomEntry advanced to the memory entry),
+// a committed compaction therefore carries its memory entry as the direct
+// parent. An abort, persist failure or crash between the two appends leaves
+// an orphan candidate that is never resolved as Last Known Good memory.
+// Pi 1.5.0 could not be re-verified offline for this relation (no package,
+// no network); resolveLastKnownGoodMemory fails closed there: without a
+// proven link it selects no memory, so behaviour degrades to deterministic
+// compaction instead of inferring freshness.
+
 export type SemanticFailureCode =
   | SemanticClientFailure
   | "endpoint-policy"
   | "insufficient-context"
   | "invalid-json"
   | "schema-validation"
+  | "empty-candidate"
   | "persistence"
   | "internal";
 
 export class SemanticCompactionError extends Error {
-  constructor(
-    public readonly code: SemanticFailureCode,
-    /** First schema violation ("path: rule"), never model text. */
-    public readonly schemaIssue?: string,
-  ) {
+  /** Failure classification used for reporting; never contains model text. */
+  readonly code: SemanticFailureCode;
+  /** First schema violation ("path: rule"), never model text. */
+  readonly schemaIssue?: string;
+
+  constructor(code: SemanticFailureCode, schemaIssue?: string) {
     super(code);
     this.name = "SemanticCompactionError";
+    this.code = code;
+    this.schemaIssue = schemaIssue;
   }
 }
 
@@ -133,14 +150,74 @@ const withoutClosedItems = (memory: SemanticMemory): SemanticMemory => ({
   blockers: memory.blockers.filter((item) => item.status !== "resolved"),
 });
 
-const loadSemanticMemory = (branchEntries: unknown[]): SemanticMemory | null => {
+/** Structural content gate (E03-A1): a memory is semantically empty when it
+ * has no nonblank current state and no renderable nonblank item in any
+ * category. Nonempty is necessary but not a proof of semantic correctness;
+ * content quality belongs to the labelled oracle (A5) and E04. */
+export const hasSemanticContent = (memory: SemanticMemory): boolean => {
+  if (memory.currentState?.summary?.trim()) return true;
+  const fields: Array<[keyof SemanticMemory, string]> = [
+    ["goals", "text"],
+    ["findings", "text"],
+    ["decisions", "decision"],
+    ["rejectedApproaches", "approach"],
+    ["openQuestions", "question"],
+    ["blockers", "text"],
+    ["preferences", "text"],
+  ];
+  return fields.some(([category, field]) =>
+    (memory[category] as Array<Record<string, unknown>> ?? []).some(
+      (item) => typeof item?.[field] === "string" && (item[field] as string).trim().length > 0,
+    ));
+};
+
+/** Parse one stored custom memory entry: the typed schema first; entries
+ * persisted before `findings` existed lack only that category. Invalid or
+ * unparseable payloads yield null. */
+const parseStoredMemoryEntry = (data: unknown): SemanticMemory | null => {
+  const payload = (data ?? {}) as Record<string, unknown>;
+  return parseSemanticMemory(payload) ?? parseSemanticMemory({ findings: [], ...payload });
+};
+
+/** True only for a persisted VCC compaction that proves a successful semantic
+ * memory (E03-A3): a compatible report v1 is authoritative; a legacy record
+ * without a report only counts its semanticCompaction success. A report of an
+ * unknown/incompatible version fails closed and never infers fresh memory;
+ * older ancestors stay eligible. No inference from timestamps. */
+const provenSemanticSuccess = (entry: Record<string, any>): boolean => {
+  const details = (entry.details ?? {}) as Record<string, any>;
+  const report = details.report;
+  if (report && typeof report === "object") {
+    if (report.schemaVersion !== 1) return false;
+    return (report.semantic as Record<string, any> | undefined)?.status === "success";
+  }
+  return details.semanticCompaction?.status === "success";
+};
+
+/** Resolve the Last Known Good semantic memory over the ACTIVE branch only
+ * (E03-A3). Walks the active ancestry newest-first and accepts a memory only
+ * when it is the direct parent of a persisted VCC compaction with a proven
+ * semantic success and a nonempty parseable payload. Invalid, empty, orphan
+ * (uncommitted candidate) and failed candidates are ignored; there is no
+ * global chronological selection, no cross-fork lookup and no old-JSONL
+ * rewrite. The same resolution feeds the semantic request and the stale
+ * rendering, so both can never disagree about what is current. */
+export const resolveLastKnownGoodMemory = (branchEntries: unknown[]): SemanticMemory | null => {
+  const byId = new Map<string, unknown>();
+  for (const entry of branchEntries) {
+    const id = (entry as { id?: unknown } | null)?.id;
+    if (typeof id === "string") byId.set(id, entry);
+  }
   for (let index = branchEntries.length - 1; index >= 0; index--) {
-    const entry = branchEntries[index] as any;
-    if (entry?.type !== "custom" || entry.customType !== SEMANTIC_MEMORY_CUSTOM_TYPE) continue;
-    // Entries persisted before `findings` existed lack only that category.
-    const parsed = parseSemanticMemory(entry.data) ??
-      parseSemanticMemory({ findings: [], ...entry.data });
-    if (parsed) return parsed;
+    const entry = branchEntries[index] as Record<string, any> | null;
+    if (entry?.type !== "compaction") continue;
+    if (entry.details?.compactor !== "pi-vcc") continue;
+    if (!provenSemanticSuccess(entry)) continue;
+    const parent = typeof entry.parentId === "string" ? byId.get(entry.parentId) as Record<string, any> | undefined : undefined;
+    if (parent?.type !== "custom" || parent.customType !== SEMANTIC_MEMORY_CUSTOM_TYPE) continue;
+    const memory = parseStoredMemoryEntry(parent.data);
+    if (!memory || !hasSemanticContent(memory)) continue;
+    return memory;
   }
   return null;
 };
@@ -183,9 +260,12 @@ const renderSemanticMemory = (memory: SemanticMemory, stale = false): string => 
   return `${SEMANTIC_SUMMARY_MARKER}\n${heading}\n\n${sections.join("\n\n")}`;
 };
 
-/** Last persisted memory, marked stale, for a compaction whose own pass failed. */
+/** Last persisted memory, marked stale, for a compaction whose own pass failed.
+ * Resolves through the same active-ancestry Last-Known-Good gate as the
+ * semantic request (E03-A2/A3), so an orphan or failed candidate is never
+ * rendered as if it were current. */
 export const renderPreviousSemanticMemory = (branchEntries: unknown[]): string => {
-  const previous = loadSemanticMemory(branchEntries);
+  const previous = resolveLastKnownGoodMemory(branchEntries);
   return previous ? renderSemanticMemory(withoutClosedItems(previous), true) : "";
 };
 
@@ -275,7 +355,7 @@ export const runSemanticCompaction = async (options: {
 }): Promise<{ memory: SemanticMemory; rendered: string; schemaIssue?: string }> => {
   const now = options.now ?? (() => new Date().toISOString());
   const previous = withoutClosedItems(
-    loadSemanticMemory(options.branchEntries) ?? emptySemanticMemory(now()),
+    resolveLastKnownGoodMemory(options.branchEntries) ?? emptySemanticMemory(now()),
   );
   const previousJson = JSON.stringify(previous);
   let input: ReturnType<typeof buildSemanticInput>;
@@ -340,7 +420,19 @@ export const runSemanticCompaction = async (options: {
     ].filter((id): id is string => typeof id === "string" && id.length > 0),
   );
   const memory = normalizeSemanticMemory(parsed, now(), knownIds);
-  return { memory, rendered: renderSemanticMemory(memory), ...(schemaIssue ? { schemaIssue } : {}) };
+  // E03-A1: the structural content gate runs after decode, schema
+  // validation/repair, normalization and evidence filtering, and before any
+  // memory append. A schema-valid empty object repaired to empty memory is a
+  // rejected candidate (E02-C02), not success, and no current state is ever
+  // invented to pass the gate. The hook therefore never appends it.
+  if (!hasSemanticContent(memory)) {
+    throw new SemanticCompactionError("empty-candidate");
+  }
+  const rendered = renderSemanticMemory(memory);
+  if (!rendered.trim()) {
+    throw new SemanticCompactionError("schema-validation");
+  }
+  return { memory, rendered, ...(schemaIssue ? { schemaIssue } : {}) };
 };
 
 export const semanticFailureCode = (error: unknown): SemanticFailureCode =>

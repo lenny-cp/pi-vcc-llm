@@ -68,9 +68,12 @@ export type SemanticClientFailure =
   | "truncated";
 
 export class SemanticClientError extends Error {
-  constructor(public readonly code: SemanticClientFailure) {
+  readonly code: SemanticClientFailure;
+
+  constructor(code: SemanticClientFailure) {
     super(code);
     this.name = "SemanticClientError";
+    this.code = code;
   }
 }
 
