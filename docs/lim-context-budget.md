@@ -56,3 +56,7 @@ candidate retention cap 23757; requested target 12288. A configured reserve of
 
 No physical cache, tokenized payload, actual post-compaction token count,
 or guaranteed fit is inferred from this report.
+
+## E02 follow-up / E03
+
+E02 used declared 97,280/24,576 context/output, native Pi reserve 28,672 and requested keepRecent 20,000. The nominal 68,608 trigger was consistent with observed pre-cut counts (68,730–73,893), not a hard request limit. No physical KV or tokenizer measurement follows. [E03-D](lim-e03-spec.md) proposes an opt-in UTF-16 summary budget independently of the unchanged cut/threshold policy.

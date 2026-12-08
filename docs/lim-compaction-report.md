@@ -64,3 +64,7 @@ router autoload and performance tests remain pending.
 ## Integrity pass
 
 A bodyless HTTP response (204/205/304) must not throw from a Node response callback. Semantic transport now constructs null-body Responses for those statuses, bounds the actual buffered response to 4 MiB (independent of Content-Length), rejects interrupted streams and retains the structured response-too-large code. Failure still uses deterministic VCC or stale prior memory. The ceiling is an explicit transport safety choice, not a generated-token limit or measured model optimum. No extra inference request, retry, or policy change.
+
+## E02 follow-up / E03
+
+E02 confirmed persisted reports and exposed missing attempt usage and HTTP error classification; a repaired empty candidate also replaced earlier memory. The [E03 contract](lim-evaluation-contract.md) proposes additive independently versioned attempt and summary extensions, keeping v1 field types and historical semantics compatible. New telemetry is not implemented by this documentation change.

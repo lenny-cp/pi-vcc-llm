@@ -52,3 +52,7 @@ The former 3-second cooldown was not a request lifetime: a slow compaction could
 CI run 47541012236: unit/typecheck suites passed, but both real host jobs failed the new proactive event-count assertion (no extra session_compact event). The fixture armed the threshold immediately after a manual compaction, without allowing the established three-second cooldown to expire. Follow-up separates the scenarios with a real cooldown interval before arming the threshold. This is a test-setup hypothesis pending CI, not a confirmed product defect or accepted lifecycle test. No production cooldown or assertions were relaxed.
 
 CI run [47541376749](https://github.com/lenny-cp/pi-vcc-llm/actions/runs/47541376749) passed both frozen SDK sets after fixture isolation: 467 Bun tests, 27 Vitest tests, one real SDK host lifecycle each. Proactive lease tested with native auto-compaction disabled. Core/VCC arbitration with both enabled remains open.
+
+## E02 follow-up / E03
+
+Local Pi 1.8.0 deterministic and hybrid smoke and real-workload compactions were observed. Native automatic compaction was used; this does not establish competing VCC proactive-trigger arbitration or Pi 1.5.0 real-engine acceptance. [E03](lim-e03-spec.md) requires dual-version host lifecycle evidence for memory/checkpoint correlation and orphan/cancel behavior; retain the frozen compatibility matrix.

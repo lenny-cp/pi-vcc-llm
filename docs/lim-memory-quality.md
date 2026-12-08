@@ -37,3 +37,7 @@ acceptance without enabling adaptive policy.
 ## Integrity pass
 
 Tool result status is tri-state: explicit failure remains failure even if its text is empty, explicit success alone permits successful tool-output excerpts, and missing status is unknown. Newly normalized evidence can refer to message entries in the supplied branch or explicit selected message sources, not arbitrary compaction/custom metadata. This tightens reference type checks but is not a claim of semantic entailment, nor a migration of stored legacy memory.
+
+## E02 follow-up / E03
+
+The synthetic oracle remains a baseline, not a model-quality benchmark. E02 revealed a persisted empty-memory reset after repair, possible preference overgeneralization and evidence authority/identity problems. See [E03-A](lim-e03-spec.md#2-e03-a--last-known-good-memory-integrity-p0) for the next integrity requirements and [evaluation kit K2](lim-evaluation-kit.md) for offline audit. Stable identities and entailment remain future work.
