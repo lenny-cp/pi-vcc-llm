@@ -1,0 +1,202 @@
+{
+  "$comment": [
+    "Language-neutral contract fixtures for the D4 summary-budget reader.",
+    "Every extension object here uses ASCII field names, numeric lengths and",
+    "the fixed enum values (schemaVersion, policy, status, unit). The only",
+    "free text lives in case-level '$comment'-style keys that the reader never",
+    "consumes. semanticSample pins the UTF-16 code-unit accounting convention:",
+    "semanticChars must equal sample.length in UTF-16 units (not code points,",
+    "not bytes)."
+  ],
+  "cases": [
+    {
+      "name": "valid-within-budget",
+      "category": "valid",
+      "expectedReadStatus": "valid",
+      "expectedEmittedInReport": true,
+      "reportSummaryChars": 2007,
+      "extension": {
+        "schemaVersion": 1,
+        "policy": "bounded-chars",
+        "status": "within-budget",
+        "unit": "utf16-code-units",
+        "maxChars": 20000,
+        "semanticMaxChars": 6000,
+        "semanticChars": 1200,
+        "deterministicChars": 800,
+        "separatorChars": 7,
+        "totalChars": 2007,
+        "droppedHistoricalUnits": 3
+      }
+    },
+    {
+      "name": "valid-infeasible-may-exceed-maxima",
+      "category": "infeasible",
+      "expectedReadStatus": "valid",
+      "expectedEmittedInReport": true,
+      "reportSummaryChars": 1607,
+      "extension": {
+        "schemaVersion": 1,
+        "policy": "bounded-chars",
+        "status": "infeasible",
+        "unit": "utf16-code-units",
+        "maxChars": 1000,
+        "semanticMaxChars": 600,
+        "semanticChars": 900,
+        "deterministicChars": 700,
+        "separatorChars": 7,
+        "totalChars": 1607,
+        "droppedHistoricalUnits": 0
+      }
+    },
+    {
+      "name": "non-bmp-counted-in-utf16-code-units",
+      "category": "non-bmp",
+      "expectedReadStatus": "valid",
+      "expectedEmittedInReport": true,
+      "reportSummaryChars": 1022,
+      "semanticSample": "🚀🚀🚀🚀🚀ok",
+      "extension": {
+        "schemaVersion": 1,
+        "policy": "bounded-chars",
+        "status": "within-budget",
+        "unit": "utf16-code-units",
+        "maxChars": 20000,
+        "semanticMaxChars": 6000,
+        "semanticChars": 12,
+        "deterministicChars": 1003,
+        "separatorChars": 7,
+        "totalChars": 1022,
+        "droppedHistoricalUnits": 0
+      }
+    },
+    {
+      "name": "malformed-section-sums-mismatch",
+      "category": "malformed",
+      "expectedReadStatus": "malformed",
+      "expectedEmittedInReport": false,
+      "reportSummaryChars": 2007,
+      "extension": {
+        "schemaVersion": 1,
+        "policy": "bounded-chars",
+        "status": "within-budget",
+        "unit": "utf16-code-units",
+        "maxChars": 20000,
+        "semanticMaxChars": 6000,
+        "semanticChars": 1200,
+        "deterministicChars": 800,
+        "separatorChars": 7,
+        "totalChars": 2008,
+        "droppedHistoricalUnits": 3
+      }
+    },
+    {
+      "name": "status-integrity-total-chars-contradicts-within-budget",
+      "category": "status-integrity",
+      "expectedReadStatus": "malformed",
+      "expectedEmittedInReport": false,
+      "reportSummaryChars": 307,
+      "extension": {
+        "schemaVersion": 1,
+        "policy": "bounded-chars",
+        "status": "within-budget",
+        "unit": "utf16-code-units",
+        "maxChars": 300,
+        "semanticMaxChars": 300,
+        "semanticChars": 100,
+        "deterministicChars": 200,
+        "separatorChars": 7,
+        "totalChars": 307,
+        "droppedHistoricalUnits": 2
+      }
+    },
+    {
+      "name": "status-integrity-semantic-chars-contradicts-within-budget",
+      "category": "status-integrity",
+      "expectedReadStatus": "malformed",
+      "expectedEmittedInReport": false,
+      "reportSummaryChars": 1200,
+      "extension": {
+        "schemaVersion": 1,
+        "policy": "bounded-chars",
+        "status": "within-budget",
+        "unit": "utf16-code-units",
+        "maxChars": 20000,
+        "semanticMaxChars": 50,
+        "semanticChars": 1200,
+        "deterministicChars": 0,
+        "separatorChars": 0,
+        "totalChars": 1200,
+        "droppedHistoricalUnits": 0
+      }
+    },
+    {
+      "name": "missing-report-extension",
+      "category": "missing",
+      "extensionMode": "absent",
+      "expectedReadStatus": "missing",
+      "expectedEmittedInReport": false,
+      "reportSummaryChars": 500
+    },
+    {
+      "name": "unknown-schema-version",
+      "category": "unknown-version",
+      "expectedReadStatus": "unknown-version",
+      "expectedEmittedInReport": false,
+      "reportSummaryChars": 2007,
+      "extension": {
+        "schemaVersion": 2,
+        "policy": "bounded-chars",
+        "status": "within-budget",
+        "unit": "utf16-code-units",
+        "maxChars": 20000,
+        "semanticMaxChars": 6000,
+        "semanticChars": 1200,
+        "deterministicChars": 800,
+        "separatorChars": 7,
+        "totalChars": 2007,
+        "droppedHistoricalUnits": 3
+      }
+    },
+    {
+      "name": "legacy-null-limits-valid",
+      "category": "legacy",
+      "expectedReadStatus": "valid",
+      "expectedEmittedInReport": true,
+      "reportSummaryChars": 500,
+      "extension": {
+        "schemaVersion": 1,
+        "policy": "legacy",
+        "status": "not-applied",
+        "unit": "utf16-code-units",
+        "maxChars": null,
+        "semanticMaxChars": null,
+        "semanticChars": 0,
+        "deterministicChars": 500,
+        "separatorChars": 0,
+        "totalChars": 500,
+        "droppedHistoricalUnits": null
+      }
+    },
+    {
+      "name": "legacy-unknown-limits-within-budget-valid",
+      "category": "legacy",
+      "expectedReadStatus": "valid",
+      "expectedEmittedInReport": true,
+      "reportSummaryChars": 500,
+      "extension": {
+        "schemaVersion": 1,
+        "policy": "bounded-chars",
+        "status": "within-budget",
+        "unit": "utf16-code-units",
+        "maxChars": null,
+        "semanticMaxChars": null,
+        "semanticChars": 0,
+        "deterministicChars": 500,
+        "separatorChars": 0,
+        "totalChars": 500,
+        "droppedHistoricalUnits": 0
+      }
+    }
+  ]
+}

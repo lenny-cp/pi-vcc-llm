@@ -18,6 +18,45 @@ Deviations: none from the contract field list. `policy: "legacy"` and
 this producer (the extension is absent when the policy did not run, which is
 the contract's "readers infer the split" path).
 
+## D.1 acceptance corrections (R10–R13)
+
+Baseline `499ca47` on the same branch; official CI run 48096870305 passed the
+D implementation before these corrections.
+
+- **R10 — semantic preservation on coexistence overflow.** When the semantic
+  section and the deterministic summary cannot coexist inside `maxChars`, the
+  semantic memory is preserved and the deterministic history is dropped
+  first (per `OPTIONAL_DROP_PRIORITY`); only if the mandatory composition plus
+  the semantic section alone still exceeds `maxChars` is the composition
+  reported `infeasible` with the semantic section intact and
+  `droppedHistoricalUnits` unchanged by the overflow itself. The failed
+  semantic pass keeps the last-known-good memory rendered (marked stale)
+  inside the budget; a failed pass never persists.
+- **R11 — pruning priority enforced independent of section order.**
+  `OPTIONAL_DROP_PRIORITY` (brief transcript → Earlier Turns → Type Catalog)
+  is enforced by record category, not by section order in the compiled
+  summary: the Type Catalog may only be dropped once all Earlier Turns
+  records are gone. `compile()` output order (Type Catalog before Earlier
+  Turns) no longer influences what is pruned.
+- **R12 — language-neutral evidence and memory-mode coverage.**
+  New data-only fixtures `tests/fixtures/summary-budget/cases.json` (+
+  README) pin the reader contract: valid, infeasible (contract permits
+  exceeding maxima), non-BMP UTF-16 accounting (asserted against a literal
+  sample string), malformed sums, status-integrity contradictions, missing
+  extension, unknown schema version, and legacy `null` limits (unknown stays
+  `null`, never coerced to zero). `tests/summary-budget-contract-fixtures.test.ts`
+  replays every case through `readSummaryBudget` and
+  `buildCompactionReport`. The hook level now exercises the budget with
+  fresh, stale (failed pass + LKG) and absent semantic memory against a real
+  local `node:http` endpoint ("before-compact hook: summary budget with
+  fresh, stale and absent semantic memory", 4 cases).
+- **R13 — budget status integrity in the strict reader.**
+  `readSummaryBudget` rejects a `within-budget` report whose `totalChars`
+  exceeds `maxChars` or whose `semanticChars` exceeds `semanticMaxChars` as
+  `malformed`; `infeasible` remains the contract's explicit permit to exceed
+  the maxima, and `null` limits are never compared against zero. Contradictory
+  reports are therefore dropped by the emission rule and never persisted.
+
 ## Unit accounting
 
 All counts are JavaScript UTF-16 code units (`String.length`), never tokens,
@@ -34,15 +73,14 @@ node type-strip runner; typecheck deferred to CI.
 ```
 node --experimental-transform-types --import ./scripts/node-runner/register-hooks.mjs \
   --test tests/summary-budget.test.ts
-# 37 pass / 0 fail
+# 44 pass / 0 fail
 
-… --test tests/semantic-retry.test.ts tests/compaction-report.test.ts \
-  tests/before-compact-hook.test.ts tests/semantic-settings.test.ts \
-  tests/compile.test.ts tests/before-compact.test.ts
-# 76 pass / 0 fail
+… --test tests/summary-budget-contract-fixtures.test.ts
+# 21 pass / 0 fail
 
-… --test tests/*.test.ts   # full suite
-# 614 pass / 3 fail — identical failures on the unmodified baseline worktree:
+… --test tests/*.test.ts   # full suite (D.1 corrections)
+# 649 tests / 646 pass / 3 fail — the 3 failures are the identical
+# pre-existing baseline failures on the unmodified worktree:
 #   tests/normalize.test.ts (SDK streamFn not configured in guest)
 #   tests/deep-extraction.test.ts: "includes Type Catalog section…"
 #   tests/deep-extraction.test.ts: "Type Catalog is volatile (fresh only)…"
@@ -55,10 +93,7 @@ composition (round-trip tests).
 ## Open risks / not tested locally
 
 - `tsc --noEmit`, knip, bun suites and the Pi 1.8.0 host lifecycle must be
-  confirmed by CI (run on `d7253a2`).
-- The stale-semantic-memory hook path shares `composeSummary` with the fresh
-  path but was not separately exercised with a budget enabled locally; the
-  semantic-memory suites cover stale lifecycle independent of the budget.
+  confirmed by CI for the D.1 correction commit.
 - The 5,000 estimated-token envelope (four chars/token) remains an experiment,
   not a measured capacity; no adaptive retention, cache-aware policy or
   trigger changes are in scope for D.

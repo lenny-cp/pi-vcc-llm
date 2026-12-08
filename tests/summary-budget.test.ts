@@ -5,7 +5,9 @@
 // synthetic and language-neutral, including non-BMP characters.
 
 import { describe, test, expect, beforeAll, afterAll, beforeEach, afterEach } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync, existsSync, unlinkSync } from "fs";
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, unlinkSync } from "fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -23,7 +25,23 @@ import {
 } from "../src/core/compaction-report";
 import { loadSettings } from "../src/core/settings";
 import { registerBeforeCompactHook, PI_VCC_COMPACT_INSTRUCTION } from "../src/hooks/before-compact";
+import { registerRecallTool } from "../src/tools/recall";
+import { SEMANTIC_MEMORY_CUSTOM_TYPE } from "../src/semantic/memory";
 import { userMsg, assistantText, assistantWithToolCall, toolResult } from "./fixtures";
+
+const SEMANTIC_SUMMARY_MARKER = "<!-- pi-vcc-semantic:v1 -->";
+
+// Mirrors the producer's mandatory baseline exactly (preamble + mandatory
+// sections + their 2-char joins), so tests can size budgets against it.
+const mandatoryCharsOf = (text: string): number => {
+  const parsed = parseSummary(text);
+  const mandatory = parsed.sections.filter((s) => MANDATORY_SECTIONS.includes(s.header));
+  let chars = parsed.preamble ? parsed.preamble.length : 0;
+  for (const s of mandatory) chars += `[${s.header}]\n${s.body}`.length;
+  const components = (parsed.preamble ? 1 : 0) + mandatory.length;
+  if (components > 1) chars += 2 * (components - 1);
+  return chars;
+};
 
 // ---------------------------------------------------------------------------
 // Synthetic fixtures
@@ -120,12 +138,12 @@ describe("summary budget: bounded-when-feasible", () => {
     const det = detSummary(0, 6);
     const r = applySummaryBudget({ deterministicSummary: det, semanticSection: null, maxChars: 420, semanticMaxChars: 1_000_000 });
     expect(r.budget.status).toBe("within-budget");
-    // If anything was dropped it must be from the highest-priority section.
-    if (r.budget.droppedHistoricalUnits! > 0) {
-      expect(r.summary).not.toContain("[Type Catalog]");
-      expect(r.summary).not.toContain("more files with signatures omitted");
-    }
     expect(r.summary.length).toBeLessThanOrEqual(420);
+    // R11 priority rule: the Type Catalog (priority 2) may only disappear
+    // once every Earlier Turns record (priority 1) is gone.
+    const earlierTurnsGone = !r.summary.includes("- user asked");
+    const catalogGone = !r.summary.includes("[Type Catalog]");
+    if (catalogGone) expect(earlierTurnsGone).toBe(true);
   });
 
   test("whole-section removal only: no partial records or headers", () => {
@@ -172,26 +190,76 @@ describe("summary budget: bounded-when-feasible", () => {
     expect(r.budget.totalChars).toBe(r.budget.semanticChars + r.budget.deterministicChars + r.budget.separatorChars);
   });
 
-  test("semantic skipped whole (not cut) when only coexistence fails", () => {
+  // R10 acceptance correction (replaces the former "semantic skipped whole"
+  // expectation): the semantic rendering is NEVER silently omitted when
+  // mandatory deterministic content + semantic rendering + separator exceed
+  // maxChars. No pruning can make that composition fit, so the full coherent
+  // composition is preserved and the budget reports explicit infeasibility
+  // with the actual lengths. Persisted memory integrity alone is insufficient:
+  // critical semantic memory must remain available in the rendered context.
+  test("coexistence overflow preserves the semantic rendering (R10, fresh memory)", () => {
     const det = detSummary(0, 6);
-    const semantic = `## Semantic Memory\n${"m".repeat(80)}`;
-    // Fits semanticMaxChars alone, but mandatory + separator + section cannot
-    // fit maxChars. Pruning cannot fix that (mandatory is fixed), so the
-    // section is skipped whole and stays recallable from the JSONL.
-    const parsed = parseSummary(det);
-    const mandatorySections = parsed.sections.filter((s) => MANDATORY_SECTIONS.includes(s.header));
-    const mandatoryChars = parsed.preamble.length
-      + mandatorySections.reduce((n, s) => n + `[${s.header}]\n${s.body}`.length, 0)
-      + 2 * mandatorySections.length; // preamble + N sections -> N joins of 2 chars
-    // Coexistence failure: mandatory + sep + semantic exceeds maxChars by 5,
-    // while the deterministic part alone stays feasible.
-    const maxChars = mandatoryChars + SEPARATOR.length + semantic.length - 5;
+    const semantic = `## Semantic Memory\n- decision: keep the bounded handoff fresh ${EMOJI}`;
+    const maxChars = mandatoryCharsOf(det) + SEPARATOR.length + semantic.length - 5;
     const r = applySummaryBudget({ deterministicSummary: det, semanticSection: semantic, maxChars, semanticMaxChars: 1_000_000 });
+    expect(r.budget.status).toBe("infeasible");
+    // The semantic section is preserved, whole and first — never omitted.
+    expect(r.summary).toBe(`${semantic}${SEPARATOR}${det}`);
+    expect(r.summary.startsWith("## Semantic Memory")).toBe(true);
+    expect(r.summary).toContain(`keep the bounded handoff fresh ${EMOJI}`);
+    // The report carries the ACTUAL lengths and exceeds maxChars honestly.
+    expect(r.budget.semanticChars).toBe(semantic.length);
+    expect(r.budget.deterministicChars).toBe(det.length);
+    expect(r.budget.separatorChars).toBe(SEPARATOR.length);
+    expect(r.budget.totalChars).toBe(r.summary.length);
+    expect(r.budget.totalChars).toBeGreaterThan(maxChars);
+    expect(r.budget.droppedHistoricalUnits).toBe(0);
+  });
+
+  test("coexistence overflow preserves the semantic rendering (R10, stale memory)", () => {
+    const det = detSummary(0, 6);
+    const semantic = "# OPERATIONAL STATE (from an earlier compaction; may be outdated)\n\n## Semantic Memory\n- decision: stale but still critical\n\n## Key Findings\n- finding: budget status integrity";
+    const maxChars = mandatoryCharsOf(det) + SEPARATOR.length + semantic.length - 5;
+    const r = applySummaryBudget({ deterministicSummary: det, semanticSection: semantic, maxChars, semanticMaxChars: 1_000_000 });
+    expect(r.budget.status).toBe("infeasible");
+    expect(r.summary).toBe(`${semantic}${SEPARATOR}${det}`);
+    expect(r.summary).toContain("may be outdated");
+    expect(r.summary).toContain("stale but still critical");
+    expect(r.budget.semanticChars).toBe(semantic.length);
+    expect(r.budget.totalChars).toBe(r.summary.length);
+    expect(r.budget.totalChars).toBeGreaterThan(maxChars);
+    expect(r.budget.droppedHistoricalUnits).toBe(0);
+  });
+
+  test("pruning enforces OPTIONAL_DROP_PRIORITY independently of document order (R11)", () => {
+    // Real compile() output: Type Catalog is rendered BEFORE Earlier Turns,
+    // yet the documented pruning priority (Earlier Turns = 1 before
+    // Type Catalog = 2) must still be enforced.
+    const det = compile({
+      messages: [
+        userMsg("Define the User model."),
+        assistantText("export interface User { id: string; name: string }"),
+        assistantWithToolCall("Read", { file_path: "types.ts" }),
+        toolResult("Read", "export interface User { id: string; name: string }\nexport function loadUsers(): User[] { return []; }"),
+        userMsg("Add validation to the loader."),
+        assistantText("Rollback token ZULU-KILO-42 confirmed."),
+      ],
+    });
+    expect(det.indexOf("[Type Catalog]")).toBeLessThan(det.indexOf("[Earlier Turns]"));
+    const maxChars = mandatoryCharsOf(det) + 200; // pruning required, mandatory fits
+    const r = applySummaryBudget({ deterministicSummary: det, semanticSection: null, maxChars, semanticMaxChars: 1_000_000 });
     expect(r.budget.status).toBe("within-budget");
-    expect(r.budget.semanticChars).toBe(0);
-    expect(r.summary).not.toContain("## Semantic Memory");
     expect(r.summary.length).toBeLessThanOrEqual(maxChars);
-    expect(r.summary).not.toContain(SEPARATOR); // no brief separator either; pruned
+    expect(r.budget.droppedHistoricalUnits! > 0).toBe(true);
+    // The earlier-dropped record is an Earlier Turns line (priority 1); the
+    // document-earlier Type Catalog (priority 2) is fully intact. A
+    // document-order implementation would have consumed the catalog first.
+    expect(r.summary).not.toContain("\u2192 read types.ts");
+    expect(r.summary).toContain("export interface User");
+    expect(r.summary).toContain("loadUsers");
+    // Surviving sections keep their original rendering order.
+    expect(r.summary.indexOf("[Files And Changes]")).toBeLessThan(r.summary.indexOf("[Type Catalog]"));
+    expect(r.summary.indexOf("[Type Catalog]")).toBeLessThan(r.summary.indexOf("[Earlier Turns]"));
   });
 
   test("non-BMP characters counted as UTF-16 units and never split", () => {
@@ -211,7 +279,9 @@ describe("summary budget: bounded-when-feasible", () => {
 
   test("repeated compactions stay bounded and coherent", () => {
     // Simulate the compaction loop: each compaction feeds the previous
-    // (budgeted) summary back in as previousSummary.
+    // BUDGETED summary back in as previousSummary (R12 acceptance fix — the
+    // former version fed the unbounded fresh output, so the regression never
+    // exercised a budgeted carry-over).
     let previous: string | undefined;
     for (let round = 0; round < 4; round++) {
       const fresh = compile({
@@ -231,7 +301,7 @@ describe("summary budget: bounded-when-feasible", () => {
       expect(r.budget.totalChars).toBe(r.summary.length);
       expect(renderSummary(parseSummary(r.summary))).toBe(r.summary);
       if (r.budget.status === "within-budget") expect(r.summary.length).toBeLessThanOrEqual(800);
-      previous = fresh;
+      previous = r.summary; // each subsequent cycle consumes the BUDGETED summary
     }
   });
 
@@ -260,17 +330,53 @@ describe("summary budget: bounded-when-feasible", () => {
     expect(renderSummary(parseSummary(r.summary))).toBe(r.summary);
   });
 
-  test("recall of trimmed history stays possible over the unchanged JSONL", () => {
-    // The budget is a rendering policy: it never rewrites the session.
-    // Dropping records from the summary must not remove the source text;
-    // recall reads the session JSONL, which the policy never touches.
-    const det = detSummary(2, 2);
-    const sourceLine = "- user asked about item 1";
-    expect(det).toContain(sourceLine);
-    const r = applySummaryBudget({ deterministicSummary: det, semanticSection: null, maxChars: 250, semanticMaxChars: 1_000_000 });
-    // Even if trimmed from the summary, the fixture text is untouched.
-    expect(det).toContain(sourceLine);
-    expect(r.summary.length).toBeLessThanOrEqual(Math.max(250, r.summary.length));
+  // R12 acceptance fix (replaces the former vacuous assertion, which only
+  // compared the fixture with itself): a known historical record is provably
+  // removed from the RENDERED summary, the source session stays byte-identical,
+  // and the existing recall implementation still recovers the information.
+  test("trimmed history is gone from the summary yet recoverable through vcc_recall (R12)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-vcc-budget-recall-"));
+    const file = join(dir, "session.jsonl");
+    const sessionLines = [
+      { type: "message", id: "m1", message: { role: "user", content: "Define the User model." } },
+      { type: "message", id: "m2", message: { role: "assistant", content: "export interface User { id: string; name: string }" } },
+      { type: "message", id: "m3", message: { role: "user", content: "Add validation to the loader." } },
+      { type: "message", id: "m4", message: { role: "assistant", content: "Rollback token ZULU-KILO-42 confirmed." } },
+    ];
+    writeFileSync(file, sessionLines.map((l) => JSON.stringify(l)).join("\n") + "\n", "utf8");
+    const before = readFileSync(file, "utf8");
+    try {
+      const det = compile({
+        messages: [
+          userMsg("Define the User model."),
+          assistantText("export interface User { id: string; name: string }"),
+          userMsg("Add validation to the loader."),
+          assistantText("Rollback token ZULU-KILO-42 confirmed."),
+        ],
+      });
+      expect(det).toContain("ZULU-KILO-42"); // present in the unbounded rendering
+      const r = applySummaryBudget({ deterministicSummary: det, semanticSection: null, maxChars: mandatoryCharsOf(det) + 10, semanticMaxChars: 1_000_000 });
+      // 1. The known historical record was removed from the rendered summary.
+      expect(r.budget.droppedHistoricalUnits! > 0).toBe(true);
+      expect(r.summary).not.toContain("ZULU-KILO-42");
+      // 2. The source session is unchanged by the budget policy.
+      expect(readFileSync(file, "utf8")).toBe(before);
+      // 3. The existing recall implementation recovers the original information.
+      let tool: any;
+      registerRecallTool({ registerTool: (t: any) => { tool = t; } } as any);
+      const result = await tool.execute("tool-call", { query: "ZULU-KILO-42" }, undefined, undefined, {
+        sessionManager: {
+          getSessionFile: () => file,
+          getBranch: () => sessionLines.map((l) => ({ id: l.id })),
+          getEntries: () => sessionLines.map((l) => ({ id: l.id })),
+        },
+      });
+      expect(result.content[0].text).toContain("ZULU-KILO-42");
+      // 4. Recall is read-only: the session is still untouched.
+      expect(readFileSync(file, "utf8")).toBe(before);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("counts are UTF-16 code units, not tokens or bytes", () => {
@@ -380,6 +486,20 @@ describe("readSummaryBudget (D4 reader)", () => {
 
   test("component sum must equal totalChars", () => {
     expect(readSummaryBudget(validBudget({ totalChars: 308 })).status).toBe("malformed");
+  });
+
+  test("within-budget status contradicting the measured lengths is malformed (R13)", () => {
+    // totalChars above maxChars contradicts within-budget. semanticMaxChars
+    // stays within the maxChars clamp so only the R13 rule can fire.
+    expect(readSummaryBudget(validBudget({ maxChars: 300, semanticMaxChars: 300 })).status).toBe("malformed");
+    // The same measured lengths are a valid infeasible report: the contract
+    // explicitly permits exceeding the maxima when infeasible.
+    expect(readSummaryBudget(validBudget({ maxChars: 300, semanticMaxChars: 300, status: "infeasible" })).status).toBe("valid");
+    // semanticChars above semanticMaxChars likewise contradicts within-budget.
+    expect(readSummaryBudget(validBudget({ semanticMaxChars: 50 })).status).toBe("malformed");
+    expect(readSummaryBudget(validBudget({ semanticMaxChars: 50, status: "infeasible" })).status).toBe("valid");
+    // Exactly at the limits is not "above": within-budget stays valid.
+    expect(readSummaryBudget(validBudget({ maxChars: 307, semanticMaxChars: 100 })).status).toBe("valid");
   });
 
   test("semanticMaxChars above maxChars is malformed", () => {
@@ -541,5 +661,197 @@ describe("before-compact hook with summary budget", () => {
       expect(summary.length).toBeGreaterThan(50);
       expect(budget.droppedHistoricalUnits).toBe(0);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// R10/R12 hook level: enabled summary budgeting exercised with fresh, stale
+// and absent semantic memory. The semantic pass runs against a real local
+// endpoint (node:http), like the E03 semantic hook tests.
+// ---------------------------------------------------------------------------
+
+describe("before-compact hook: summary budget with fresh, stale and absent semantic memory", () => {
+  let tmpDir: string;
+  let configPath: string;
+  let server: Server;
+  let endpoint: string;
+  let respond: (body: any) => unknown;
+  const reply = (content: string) => () => ({ choices: [{ message: { content } }] });
+
+  beforeAll(async () => {
+    tmpDir = mkdtempSync(join(tmpdir(), "pi-vcc-budget-semantic-hook-"));
+    configPath = join(tmpDir, "pi-vcc-config.json");
+    process.env.PI_VCC_CONFIG_PATH = configPath;
+    server = createServer((req, res) => {
+      let raw = "";
+      req.on("data", (chunk) => { raw += chunk; });
+      req.on("end", () => {
+        const body = respond(JSON.parse(raw));
+        res.end(JSON.stringify(body));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/chat/completions`;
+  });
+  afterAll(() => {
+    delete process.env.PI_VCC_CONFIG_PATH;
+    server.close();
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+  beforeEach(() => { respond = reply("{}"); });
+
+  const semanticMessages = () => [
+    { id: "u1", type: "message", message: { role: "user", content: "I propose approach A." } },
+    { id: "a1", type: "message", message: { role: "assistant", content: "Approach B may be safer." } },
+    { id: "u2", type: "message", message: { role: "user", content: "Use approach B. That is the decision." } },
+    { id: "a2", type: "message", message: { role: "assistant", content: "Implementing B." } },
+    // A third post-compaction message keeps the linked-memory fixture above
+    // the own-cut minimum of live messages (3), like the semantic hook tests.
+    { id: "u3", type: "message", message: { role: "user", content: "Continue." } },
+  ];
+
+  const semanticMemory = (decision: string) => ({
+    schemaVersion: 1,
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    goals: [],
+    findings: [],
+    decisions: [{
+      id: "decision-1",
+      decision,
+      rationale: "The user explicitly selected it",
+      status: "active",
+      evidenceEntryIds: ["u2"],
+    }],
+    rejectedApproaches: [],
+    openQuestions: [],
+    blockers: [],
+    preferences: [],
+  });
+
+  const budgetEvent = (entries: any[]) => ({
+    type: "session_before_compact",
+    customInstructions: PI_VCC_COMPACT_INSTRUCTION,
+    branchEntries: entries,
+    preparation: {
+      previousSummary: undefined,
+      fileOps: { read: [], written: [], edited: [] },
+      tokensBefore: 1000,
+    },
+    signal: new AbortController().signal,
+  });
+
+  // Lifecycle-verified linked-memory fixture (same shape as the semantic hook
+  // tests): a persisted memory entry claimed as direct parent by the compaction.
+  const linkedMemoryBranch = (data: unknown) => [
+    ...semanticMessages().slice(0, 2),
+    { id: "semantic-1", type: "custom", customType: SEMANTIC_MEMORY_CUSTOM_TYPE, data },
+    {
+      id: "compaction-1",
+      type: "compaction",
+      parentId: "semantic-1",
+      summary: "deterministic summary",
+      details: {
+        compactor: "pi-vcc",
+        version: 1,
+        report: { schemaVersion: 1, semantic: { status: "success" } },
+        semanticCompaction: { status: "success", durationMs: 5 },
+      },
+    },
+    ...semanticMessages().slice(2),
+  ];
+
+  const createSemanticMock = () => {
+    let handler: ((event: any, ctx: any) => any) | undefined;
+    const appended: Array<{ customType: string; data: unknown }> = [];
+    const pi = {
+      on: (name: string, next: (event: any, ctx: any) => any) => {
+        if (name === "session_before_compact") handler = next;
+      },
+      appendEntry: (customType: string, data: unknown) => { appended.push({ customType, data }); },
+    } as any;
+    registerBeforeCompactHook(pi);
+    const ctx = {
+      model: { id: "active-test-model", contextWindow: 100000, maxTokens: 10000 },
+      ui: { notify: () => {} },
+      sessionManager: { getEntries: () => [] },
+      isIdle: () => true,
+    };
+    return { invoke: (event: any) => handler!(event, ctx), appended };
+  };
+
+  const writeBudgetConfig = (maxChars: number, semanticEnabled: boolean) => {
+    writeFileSync(configPath, JSON.stringify({
+      debug: false,
+      overrideDefaultCompaction: false,
+      summaryBudget: { enabled: true, maxChars, semanticMaxChars: Math.min(maxChars, 6000) },
+      semanticCompaction: { enabled: semanticEnabled, endpoint },
+    }));
+  };
+
+  test("fresh semantic memory: rendered, budgeted and telemetry-consistent (R10/R12)", async () => {
+    respond = reply(JSON.stringify(semanticMemory("Use approach B")));
+    writeBudgetConfig(20000, true);
+    const mock = createSemanticMock();
+    const result = await mock.invoke(budgetEvent(semanticMessages()));
+    const summary: string = result.compaction.summary;
+    const budget = result.compaction.details.report.summaryBudget;
+    // The critical memory is available in the RENDERED context, not just persisted.
+    expect(summary.startsWith(SEMANTIC_SUMMARY_MARKER)).toBe(true);
+    expect(summary).toContain("Use approach B");
+    expect(mock.appended).toHaveLength(1);
+    expect(budget).toBeDefined();
+    expect(budget.status).toBe("within-budget");
+    expect(budget.semanticChars).toBeGreaterThan(0);
+    expect(budget.totalChars).toBe(summary.length);
+    expect(summary.length).toBeLessThanOrEqual(20000);
+  });
+
+  test("coexistence overflow at hook level: semantic memory preserved, explicit infeasibility (R10)", async () => {
+    respond = reply(JSON.stringify(semanticMemory("Use approach B")));
+    // Tiny maxChars: mandatory + separator + semantic rendering cannot fit,
+    // so the semantic section must be preserved with explicit infeasibility.
+    writeBudgetConfig(300, true);
+    const mock = createSemanticMock();
+    const result = await mock.invoke(budgetEvent(semanticMessages()));
+    const summary: string = result.compaction.summary;
+    const budget = result.compaction.details.report.summaryBudget;
+    expect(budget.status).toBe("infeasible");
+    expect(summary.startsWith(SEMANTIC_SUMMARY_MARKER)).toBe(true);
+    expect(summary).toContain("Use approach B");
+    expect(budget.semanticChars).toBeGreaterThan(0);
+    expect(budget.droppedHistoricalUnits).toBe(0);
+    expect(budget.totalChars).toBe(summary.length);
+    expect(budget.totalChars).toBeGreaterThan(300);
+  });
+
+  test("stale semantic memory: failed pass keeps the previous memory rendered under budget (R10/R12)", async () => {
+    // Invalid response: the semantic pass fails; the failed pass must keep
+    // the last-known-good memory rendered (marked stale) inside the budget.
+    respond = reply("not json");
+    writeBudgetConfig(20000, true);
+    const mock = createSemanticMock();
+    const result = await mock.invoke(budgetEvent(linkedMemoryBranch(semanticMemory("Previous decision"))));
+    const summary: string = result.compaction.summary;
+    const budget = result.compaction.details.report.summaryBudget;
+    expect(summary).toContain("may be outdated");
+    expect(summary).toContain("Previous decision");
+    expect(mock.appended).toHaveLength(0); // a failed pass never persists
+    expect(budget).toBeDefined();
+    expect(budget.semanticChars).toBeGreaterThan(0);
+    expect(budget.totalChars).toBe(summary.length);
+    expect(summary.length).toBeLessThanOrEqual(20000);
+  });
+
+  test("absent semantic memory: budget still applied and reported (R12)", async () => {
+    writeBudgetConfig(20000, false);
+    const mock = createSemanticMock();
+    const result = await mock.invoke(budgetEvent(semanticMessages()));
+    const summary: string = result.compaction.summary;
+    const budget = result.compaction.details.report.summaryBudget;
+    expect(summary).not.toContain(SEMANTIC_SUMMARY_MARKER);
+    expect(budget).toBeDefined();
+    expect(budget.semanticChars).toBe(0);
+    expect(budget.totalChars).toBe(summary.length);
+    expect(budget.totalChars).toBe(budget.semanticChars + budget.deterministicChars + budget.separatorChars);
   });
 });

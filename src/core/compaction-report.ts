@@ -370,7 +370,13 @@ const SUMMARY_BUDGET_STATUSES: ReadonlySet<string> = new Set(["within-budget", "
  * repaired. The extension-internal identity totalChars === semanticChars +
  * deterministicChars + separatorChars is enforced here; equality with the
  * containing report's summaryChars is a producer invariant checked at emit
- * time in buildCompactionReport (same final string). */
+ * time in buildCompactionReport (same final string). Per R13, the reader
+ * also enforces budget-status consistency: "within-budget" may never
+ * contradict the measured lengths (totalChars above maxChars or semanticChars
+ * above semanticMaxChars is malformed). "infeasible" explicitly permits
+ * exceeding the configured maxima (contract), so it is not length-checked.
+ * Unknown stays distinct from zero: a missing extension reads as "missing",
+ * never as zeros, and reports without the extension remain valid. */
 export type SummaryBudgetReadStatus = "missing" | "unknown-version" | "malformed" | "valid";
 
 export const readSummaryBudget = (
@@ -421,6 +427,13 @@ export const readSummaryBudget = (
   if (!droppedOk) return { status: "malformed" };
   // Extension-internal consistency: the components sum to the total.
   if (totalChars !== semanticChars + deterministicChars + separatorChars) return { status: "malformed" };
+  // R13 status integrity: a within-budget claim must not contradict the
+  // measured lengths. Null limits are unknown, never zero, and are skipped;
+  // infeasible reports may legitimately exceed the maxima (contract).
+  if (record.status === "within-budget") {
+    if (maxChars !== null && totalChars > maxChars) return { status: "malformed" };
+    if (semanticMaxChars !== null && semanticChars > semanticMaxChars) return { status: "malformed" };
+  }
   return {
     status: "valid",
     value: {

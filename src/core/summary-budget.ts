@@ -15,11 +15,21 @@
 //    are dropped oldest-first, in the documented OPTIONAL_DROP_PRIORITY
 //    order. Records are never cut mid-record — no JSON, text fragment or
 //    code is sliced, so no surrogate pair can be split either.
-//  - The semantic section is included whole or skipped whole, never cut. It
-//    is skipped (without infeasibility) when it fits under semanticMaxChars
-//    but mandatory content plus the section plus the join separator cannot
-//    fit under maxChars; semanticChars then reports 0 and the memory stays
-//    in the session JSONL for recall.
+//  - The semantic section is included whole or reported infeasible, never
+//    cut and never silently omitted (R10 acceptance correction): when
+//    mandatory content plus the section plus the join separator cannot fit
+//    under maxChars, no pruning can make it fit, so the full coherent
+//    composition (semantic + separator + deterministic) is kept unchanged
+//    and the budget reports explicit infeasibility with the actual lengths.
+//    Persisted memory integrity alone is not enough: critical semantic
+//    memory must remain available in the rendered context. In every case
+//    the memory also stays in the session JSONL for recall.
+//  - Historical pruning follows the documented OPTIONAL_DROP_PRIORITY
+//    independently of document order (R11): compile() emits Type Catalog
+//    before Earlier Turns, yet Earlier Turns still drops first. Surviving
+//    sections keep their original rendering order.
+//  - The reported status is derived from the actual rendered component
+//    lengths (R13), never assumed from the pruning loop.
 //  - When nothing needs pruning, the composed output is byte-for-byte the
 //    unbounded composition (parse/render round-trips exactly).
 
@@ -249,7 +259,14 @@ export const applySummaryBudget = (input: SummaryBudgetInput): SummaryBudgetResu
   // the actual lengths. Nothing was dropped, so droppedHistoricalUnits is 0.
   const semanticOver = semanticSection !== null && semanticLen > semanticMaxChars;
   const mandatoryOver = mandatoryChars > maxChars;
-  if (semanticOver || mandatoryOver) {
+  // R10: coexistence failure (mandatory + separator + semantic rendering
+  // exceeds maxChars while the semantic section alone fits semanticMaxChars)
+  // is explicit infeasibility with both components preserved — never a
+  // silent omission of the semantic rendering. Pruning only removes optional
+  // records, so nothing can make this composition fit; it is kept whole.
+  const coexistenceOver = semanticSection !== null
+    && mandatoryChars + SEPARATOR.length + semanticLen > maxChars;
+  if (semanticOver || mandatoryOver || coexistenceOver) {
     const finalSummary = semanticSection === null
       ? deterministicSummary
       : `${semanticSection}${SEPARATOR}${deterministicSummary}`;
@@ -273,14 +290,11 @@ export const applySummaryBudget = (input: SummaryBudgetInput): SummaryBudgetResu
 
   // --- Feasible: build the prunable state.
   //
-  // Coexistence: the semantic section is included whole only when it fits
-  // under semanticMaxChars AND mandatory + separator + section fit under
-  // maxChars. Pruning only removes optional records, so if mandatory plus
-  // the section cannot fit, no pruning can make it fit — the section is
-  // skipped whole (semanticChars 0), never cut.
-  const includeSemantic = semanticSection !== null
-    && semanticLen <= semanticMaxChars
-    && mandatoryChars + SEPARATOR.length + semanticLen <= maxChars;
+  // The infeasibility checks above guarantee the semantic section fits under
+  // semanticMaxChars and that mandatory + separator + section fit under
+  // maxChars, so a feasible run always includes the semantic section whole
+  // (R10) — it is never cut and never silently skipped.
+  const includeSemantic = semanticSection !== null;
 
   // Ordered section state: mandatory sections stay fixed; optional sections
   // become droppable record lists, preserving document order.
@@ -332,16 +346,19 @@ export const applySummaryBudget = (input: SummaryBudgetInput): SummaryBudgetResu
     if (briefState && briefState.blocks.length > 0) {
       briefState.blocks.shift();
     } else {
-      let droppedRecord = false;
+      // R11: drop from the section with the highest documented priority
+      // (lowest OPTIONAL_DROP_PRIORITY index), independent of document
+      // order — compile() emits Type Catalog (priority 2) before Earlier
+      // Turns (priority 1), yet Earlier Turns still drops first. Ties among
+      // unknown sections keep document order. Surviving sections keep their
+      // original rendering order because rendering walks `ordered` as-is.
+      let target: (typeof ordered)[number] | null = null;
       for (const entry of ordered) {
-        if (entry.mandatory) continue;
-        if (entry.records.length > 0) {
-          entry.records.shift();
-          droppedRecord = true;
-          break;
-        }
+        if (entry.mandatory || entry.records.length === 0) continue;
+        if (target === null || entry.priority < target.priority) target = entry;
       }
-      if (!droppedRecord) break; // only mandatory content remains; it already fits
+      if (target === null) break; // only mandatory content remains; it already fits
+      target.records.shift();
     }
     dropped++;
     const next = renderDeterministic();
@@ -353,16 +370,22 @@ export const applySummaryBudget = (input: SummaryBudgetInput): SummaryBudgetResu
   const finalSummary = includeSemantic
     ? `${semanticSection}${SEPARATOR}${deterministic}`
     : deterministic;
+  // R13: the status is derived from the actual rendered component lengths,
+  // never assumed from the pruning loop. within-budget may only be claimed
+  // when both measured limits hold; anything else is explicit infeasibility.
+  const renderedSemanticChars = includeSemantic ? semanticLen : 0;
+  const overBudget = finalSummary.length > maxChars
+    || renderedSemanticChars > semanticMaxChars;
   return {
     summary: finalSummary,
     budget: {
       schemaVersion: 1,
       policy: "bounded-chars",
-      status: "within-budget",
+      status: overBudget ? "infeasible" : "within-budget",
       unit: "utf16-code-units",
       maxChars,
       semanticMaxChars,
-      semanticChars: includeSemantic ? semanticLen : 0,
+      semanticChars: renderedSemanticChars,
       deterministicChars: deterministic.length,
       separatorChars: includeSemantic ? SEPARATOR.length : 0,
       totalChars: finalSummary.length,
