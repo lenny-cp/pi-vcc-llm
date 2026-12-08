@@ -1,4 +1,10 @@
-# V2 — Pi SDK compatibility
+# V2 ÔÇö Pi SDK compatibility
+
+## Active support policy (2026-12-08)
+
+Operator decision: Pi 1.8.0 is the sole required SDK and host lifecycle baseline for E03; no rollback to Pi 1.5.0 is planned. The 1.5.0 lifecycle, dependency refresh and CI gates are retired, not failed or pending. Keep the historical lock pair and evidence below as reference only. The E03 offline CI runs the exact root lock, typecheck, unit/regression suites and real Pi 1.8.0 host lifecycle. The requirement for active-lineage, cancellation and orphan protection is unchanged. Future SDK upgrades require an explicit acceptance decision. Historical JSONL reader compatibility remains independent of runtime SDK support.
+
+## Historical V2 evidence
 
 Status: initial dual-version and hybrid lifecycle CI passed. Exact tested 1.8.0 lock adopted as the root development baseline; frozen dual-lock CI confirmation pending. Not production acceptance.
 Base: `len` 1a6f8f2; V1 endpoint commit 89d46e2; baseline CI run
@@ -55,7 +61,7 @@ CI run [47541376749](https://github.com/lenny-cp/pi-vcc-llm/actions/runs/4754137
 
 ## E02 follow-up / E03
 
-Local Pi 1.8.0 deterministic and hybrid smoke and real-workload compactions were observed. Native automatic compaction was used; this does not establish competing VCC proactive-trigger arbitration or Pi 1.5.0 real-engine acceptance. [E03](lim-e03-spec.md) requires dual-version host lifecycle evidence for memory/checkpoint correlation and orphan/cancel behavior; retain the frozen compatibility matrix.
+Local Pi 1.8.0 deterministic and hybrid smoke and real-workload compactions were observed. Native automatic compaction was used; this does not establish competing VCC proactive-trigger arbitration or Pi 1.5.0 real-engine acceptance. [E03](lim-e03-spec.md) requires locked Pi 1.8.0 host lifecycle evidence for memory/checkpoint correlation and orphan/cancel behavior. Pi 1.5.0 is historical only.
 
 ## E03-A implementation status (feature/e03-reliable-bounded-vcc, offline)
 
@@ -63,4 +69,4 @@ E03-A (Last Known Good Memory Integrity) is implemented on the feature branch on
 
 Verification in this offline environment: the real Pi 1.8.0 host lifecycle probe (scripts/pi1-host.mjs) proves the parent relation on the committed checkpoint (compaction.parentId === memory entry id) and the full empty-candidate rejection with stale LKG retention. Unit-level controls cover orphan candidates, abort-during-request, legacy/unknown report versions and fork isolation.
 
-Pi 1.5.0 could not be re-verified here: the 1.5.0 SDK packages are not installed and no network access exists, so the direct-parent relation is unconfirmed for that version. The resolver therefore fails closed on unproven records (no inferred fresh memory; deterministic compaction remains correct). Re-running the host lifecycle against the retained 1.5.0 pair (compat/pi-1.5.0) stays an open gate. This environment also lacks bun/vitest/tsc; the bun:test suite ran unmodified on a local Node runner shim (scripts/node-runner), 497/498 with the single pre-existing SDK 1.8.0 Agent/stream-function failure that also fails on the baseline commit.
+Pi 1.5.0 was not re-verified locally and is no longer an acceptance gate under the operator decision of 2026-12-08. This environment also lacks bun/vitest/tsc; the bun:test suite ran unmodified on a local Node runner shim (scripts/node-runner), 497/498 with the single pre-existing SDK 1.8.0 Agent/stream-function failure that also fails on the baseline commit.
