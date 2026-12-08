@@ -11,7 +11,7 @@ import {
   PI_VCC_COMPACT_INSTRUCTION,
   registerBeforeCompactHook,
 } from "../src/hooks/before-compact";
-import { SEMANTIC_MEMORY_CUSTOM_TYPE } from "../src/semantic/memory";
+import { SEMANTIC_MEMORY_CUSTOM_TYPE, runSemanticCompaction, semanticFailureCode } from "../src/semantic/memory";
 import { readSemanticAttempts } from "../src/core/compaction-report";
 
 const SEMANTIC_SUMMARY_MARKER = "<!-- pi-vcc-semantic:v1 -->";
@@ -36,11 +36,16 @@ beforeAll(async () => {
       void (async () => {
         const index = requestBodies.length;
         requestBodies.push(JSON.parse(raw));
-        const { status = 200, body } = await respond(JSON.parse(raw), index);
-        res.statusCode = status;
-        res.end(JSON.stringify(body));
+        try {
+          const { status = 200, body } = await respond(JSON.parse(raw), index);
+          res.statusCode = status;
+          res.end(JSON.stringify(body));
+        } catch {
+          // An aborted client may destroy the socket before the reply lands.
+        }
       })();
     });
+    res.on("error", () => {});
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/chat/completions`;
@@ -74,6 +79,52 @@ const event = (signal?: AbortSignal) => ({
   },
   signal: signal ?? new AbortController().signal,
 });
+
+const eventWith = (branchEntries: unknown[], signal?: AbortSignal) => ({
+  ...event(signal),
+  branchEntries,
+});
+
+// A proven Last Known Good fixture: a persisted VCC compaction whose report
+// proves a semantic success and that directly parents a parseable memory
+// entry. Used by the R07 exhaustion controls.
+const lkgBranchEntries = () => [
+  messages()[0],
+  messages()[1],
+  {
+    type: "custom",
+    id: "mem-lkg",
+    customType: SEMANTIC_MEMORY_CUSTOM_TYPE,
+    data: validMemory({
+      decisions: [{
+        id: "decision-lkg",
+        decision: "Keep approach A as the fallback decision",
+        rationale: "Recorded by an earlier proven compaction",
+        status: "active",
+        evidenceEntryIds: ["u2"],
+      }],
+    }),
+  },
+  {
+    type: "compaction",
+    id: "comp-lkg",
+    parentId: "mem-lkg",
+    // Live-view anchor: the kept tail starts at u2, so the branch keeps
+    // enough live messages after the recorded compaction for the hook cut.
+    firstKeptEntryId: "u2",
+    details: {
+      compactor: "pi-vcc",
+      report: {
+        schemaVersion: 1,
+        mode: "hybrid",
+        semantic: { status: "success", memory: "fresh", failureCode: null },
+      },
+    },
+  },
+  ...messages().slice(2),
+  { id: "u3", type: "message", message: { role: "user", content: "Reconsider the fallback decision." } },
+  { id: "a3", type: "message", message: { role: "assistant", content: "Re-evaluating approach A." } },
+];
 
 const createMock = (options?: { appendThrows?: boolean; model?: Record<string, unknown> }) => {
   let handler: ((event: any, ctx: any) => any) | undefined;
@@ -532,5 +583,241 @@ describe("E03-B3 repair acceptance and dispositions (C1/C2)", () => {
     expect(extension).not.toContain("propose approach");
     // The extension stays contract-valid on its own.
     expect(readSemanticAttempts(result.compaction.details.report.semanticAttempts).status).toBe("valid");
+  });
+});
+// ---------------------------------------------------------------------------
+// E03-B/C.1 review hardening: R05 observed HTTP status, R06 deadline and
+// observation integrity, R07 explicit retry exhaustion.
+// ---------------------------------------------------------------------------
+
+const directSettings = (overrides: Record<string, unknown> = {}) => ({
+  enabled: true,
+  endpoint,
+  apiKey: "",
+  timeoutMs: 60,
+  maxInputChars: 200000,
+  maxOutputTokens: 4096,
+  temperature: 0,
+  disableThinking: true,
+  includeToolMetadata: false,
+  maxThinkingChars: 0,
+  maxToolOutputChars: 0,
+  maxAttempts: 2,
+  ...overrides,
+});
+
+const directSources = () => ([
+  { entryId: "u1", message: { role: "user", content: "I propose approach A." } },
+  { entryId: "u2", message: { role: "user", content: "Use approach B. That is the decision." } },
+] as any);
+
+describe("E03-B/C.1 R05 observed HTTP status", () => {
+  test("a successful candidate returned with a non-200 success status is recorded verbatim", async () => {
+    writeConfig({ enabled: true });
+    respond = () => ({ status: 201, body: completion(validMemory()) });
+    const mock = createMock();
+    const result = await mock.invoke();
+    expect(mock.appended).toHaveLength(1);
+    expect(result.compaction.summary).toContain(SEMANTIC_SUMMARY_MARKER);
+    expect(result.compaction.details.report.semanticAttempts!.attempts[0]).toMatchObject({
+      outcome: "candidate-valid",
+      failureCode: null,
+      httpStatus: 201,
+    });
+  });
+
+  test("a rejected candidate returned with a non-200 success status keeps the observed status", async () => {
+    writeConfig({ enabled: true, maxAttempts: 2 });
+    respond = (_body, index) => index === 0
+      ? { status: 201, body: completion("SECRET not json at all") }
+      : { status: 200, body: completion(validMemory()) };
+    const mock = createMock();
+    const result = await mock.invoke();
+    const attempts = result.compaction.details.report.semanticAttempts!;
+    expect(attempts.attempts[0]).toMatchObject({
+      outcome: "candidate-rejected",
+      failureCode: "invalid-json",
+      httpStatus: 201,
+    });
+    expect(attempts.attempts[1]).toMatchObject({ outcome: "candidate-valid", httpStatus: 200 });
+  });
+});
+
+describe("E03-B/C.1 R06 absolute deadline and observation integrity", () => {
+  test("deadline expiry after the response arrived is terminal and preserves observations", async () => {
+    // Deterministic control: the response headers arrive immediately (status
+    // 201), but the body only resolves after the shared deadline has expired
+    // and the linked abort has fired. No further attempt is admitted.
+    let release!: (value: unknown) => void;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const fetchImpl = (async () => ({ ok: true, status: 201, json: () => gate })) as any;
+    const running = runSemanticCompaction({
+      settings: directSettings({ timeoutMs: 60 }),
+      branchEntries: messages(),
+      sources: directSources(),
+      fetchImpl,
+    });
+    setTimeout(() => release(completion(validMemory())), 250);
+    const error = await running.then(() => null, (caught) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect(semanticFailureCode(error)).toBe("timeout");
+    const attempts = (error as any).attempts;
+    expect(attempts).toHaveLength(1);
+    // R05+R06: the observed non-200 status and the attempt history survive
+    // the terminal timeout; the expired deadline admits no second attempt.
+    expect(attempts[0]).toMatchObject({
+      ordinal: 1,
+      outcome: "request-failed",
+      failureCode: "timeout",
+      httpStatus: 201,
+    });
+  });
+
+  test("a synchronous decode outlasting the delayed timer cannot admit the candidate", async () => {
+    // Deterministic control for the documented limit of cancellation: a
+    // multi-megabyte payload makes JSON parsing, schema validation and
+    // repair run long past the deadline. The timer callback CANNOT fire
+    // during synchronous JavaScript, so the acceptance boundary must detect
+    // wall-clock expiry itself and refuse the candidate.
+    const findings = Array.from({ length: 40000 }, (_, index) => ({
+      id: `f-${index}`,
+      text: `Oversized finding ${index} of the deliberately slow candidate`,
+      evidenceEntryIds: [],
+    }));
+    const oversized = completion(JSON.stringify({
+      schemaVersion: 1,
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      goals: [],
+      findings,
+      decisions: [],
+      rejectedApproaches: [],
+      openQuestions: [],
+      blockers: [],
+      preferences: [],
+    }));
+    const fetchImpl = (async () => ({
+      ok: true, status: 200, json: async () => oversized,
+    })) as any;
+    const running = runSemanticCompaction({
+      settings: directSettings({ timeoutMs: 40 }),
+      branchEntries: messages(),
+      sources: directSources(),
+      fetchImpl,
+    });
+    const error = await running.then(() => null, (caught) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect(semanticFailureCode(error)).toBe("timeout");
+    const attempts = (error as any).attempts;
+    // The dispatched request produced a gate-passing candidate that was NOT
+    // accepted; the observation is kept and no retry is admitted.
+    expect(attempts).toHaveLength(1);
+    expect(attempts[0]).toMatchObject({
+      outcome: "candidate-valid",
+      httpStatus: 200,
+    });
+  });
+
+  test("a parent abort during the retry stops the sequence and preserves observations", async () => {
+    writeConfig({ enabled: true, maxAttempts: 2 });
+    const controller = new AbortController();
+    let releaseSecond!: () => void;
+    const secondGate = new Promise<void>((resolve) => { releaseSecond = resolve; });
+    respond = async (_body, index) => {
+      if (index === 0) return { status: 502, body: invalid502() };
+      await secondGate;
+      return { body: completion(validMemory()) };
+    };
+    const mock = createMock();
+    const running = mock.invoke(event(controller.signal));
+    // Wait until the retry has actually been dispatched, then abort in flight.
+    for (let waited = 0; waited < 400 && requestBodies.length < 2; waited++) await delay(5);
+    expect(requestBodies).toHaveLength(2);
+    controller.abort();
+    releaseSecond();
+    const result = await running;
+    expect(mock.appended).toHaveLength(0);
+    expect(result.compaction.details.semanticCompaction).toMatchObject({
+      status: "failed",
+      failureCode: "aborted",
+    });
+    const attempts = result.compaction.details.report.semanticAttempts!;
+    expect(attempts).toMatchObject({ requestCount: 2, candidateDisposition: "rejected" });
+    // R06: the first attempt's HTTP status and classification survive the
+    // terminal abort; the aborted attempt records no invented status.
+    expect(attempts.attempts[0]).toMatchObject({
+      outcome: "request-failed",
+      failureCode: "http",
+      httpStatus: 502,
+      providerErrorCode: "structured_output_failed",
+    });
+    expect(attempts.attempts[1]).toMatchObject({
+      outcome: "request-failed",
+      failureCode: "aborted",
+      httpStatus: null,
+    });
+  });
+});
+
+describe("E03-B/C.1 R07 explicit retry exhaustion", () => {
+  test("two consecutive retryable failures exhaust the budget and retain the LKG memory", async () => {
+    writeConfig({ enabled: true, maxAttempts: 2 });
+    respond = () => ({ status: 502, body: invalid502() });
+    const mock = createMock();
+    const result = await mock.invoke(eventWith(lkgBranchEntries()));
+    // Exactly two dispatches of the identical request; no third attempt.
+    expect(requestBodies).toHaveLength(2);
+    expect(requestBodies[1]).toEqual(requestBodies[0]);
+    expect(JSON.stringify(requestBodies[0].messages)).toContain("Keep approach A as the fallback decision");
+    // No replacement memory: nothing is appended on a terminal failure.
+    expect(mock.appended).toHaveLength(0);
+    expect(result.compaction.details.semanticCompaction).toMatchObject({
+      status: "failed",
+      failureCode: "http",
+    });
+    expect(result.compaction.details.report.semantic).toMatchObject({
+      status: "failed",
+      memory: "stale",
+      failureCode: "http",
+    });
+    const attempts = result.compaction.details.report.semanticAttempts!;
+    expect(attempts).toMatchObject({ requestCount: 2, candidateDisposition: "rejected" });
+    expect(attempts.attempts).toHaveLength(2);
+    for (const attempt of attempts.attempts) {
+      expect(attempt).toMatchObject({
+        outcome: "request-failed",
+        failureCode: "http",
+        httpStatus: 502,
+        providerErrorCode: "structured_output_failed",
+      });
+    }
+    // The stale Last Known Good memory is retained in the summary.
+    expect(result.compaction.summary).toContain("may be outdated");
+    expect(result.compaction.summary).toContain("Keep approach A as the fallback decision");
+    expect(JSON.stringify(result.compaction.details.report)).not.toContain("SECRET");
+  });
+
+  test("two consecutive retryable failures without an LKG memory fall back deterministically", async () => {
+    writeConfig({ enabled: true, maxAttempts: 2 });
+    respond = () => ({ status: 502, body: invalid502() });
+    const mock = createMock();
+    const result = await mock.invoke();
+    expect(requestBodies).toHaveLength(2);
+    expect(requestBodies[1]).toEqual(requestBodies[0]);
+    expect(mock.appended).toHaveLength(0);
+    expect(result.compaction.details.semanticCompaction).toMatchObject({
+      status: "failed",
+      failureCode: "http",
+    });
+    expect(result.compaction.details.report.semantic).toMatchObject({
+      status: "failed",
+      memory: "none",
+      failureCode: "http",
+    });
+    const attempts = result.compaction.details.report.semanticAttempts!;
+    expect(attempts).toMatchObject({ requestCount: 2, candidateDisposition: "rejected" });
+    // No previous memory exists: the summary is the deterministic output only,
+    // with no stale semantic section.
+    expect(result.compaction.summary).not.toContain("may be outdated");
+    expect(result.compaction.summary).not.toContain(SEMANTIC_SUMMARY_MARKER);
   });
 });

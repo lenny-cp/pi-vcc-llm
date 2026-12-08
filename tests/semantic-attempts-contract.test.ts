@@ -9,6 +9,7 @@ import {
   buildSemanticAttempts,
   readSemanticAttempts,
   sanitizeSemanticAttempt,
+  validateSemanticAttemptsInReport,
   type SemanticAttemptsV1,
 } from "../src/core/compaction-report";
 
@@ -187,12 +188,18 @@ describe("reader distinguishes missing / unknown-version / malformed / valid (C3
 
   test("missing", () => {
     expect(readSemanticAttempts(undefined).status).toBe("missing");
-    expect(readSemanticAttempts(null).status).toBe("missing");
+  });
+
+  // E03-B/C.1 R09: an explicitly null extension is a present-but-unusable
+  // value (malformed); only genuine absence reads as missing. Documented in
+  // tests/fixtures/semantic-attempts/README.md.
+  test("explicit null is malformed, not missing", () => {
+    expect(readSemanticAttempts(null).status).toBe("malformed");
   });
 
   test("unknown-version", () => {
     expect(readSemanticAttempts({ ...clone(), schemaVersion: 2 }).status).toBe("unknown-version");
-    expect(readSemanticAttempts({ ...clone(), schemaVersion: 0 }).status).toBe("unknown-version");
+    expect(readSemanticAttempts({ ...clone(), schemaVersion: 7 }).status).toBe("unknown-version");
   });
 
   test("malformed negative controls", () => {
@@ -226,6 +233,13 @@ describe("reader distinguishes missing / unknown-version / malformed / valid (C3
       ["non-integer duration", { ...clone(), attempts: [
         { ...clone().attempts[0], durationMs: 1.5 }, clone().attempts[1],
       ] }],
+      // R09: only positive-integer unsupported versions are unknown-version;
+      // zero, negative, fractional and non-numeric versions are malformed.
+      ["version zero", { ...clone(), schemaVersion: 0 }],
+      ["version negative", { ...clone(), schemaVersion: -1 }],
+      ["version fractional", { ...clone(), schemaVersion: 1.5 }],
+      ["version string", { ...clone(), schemaVersion: "1" }],
+      ["version null", { ...clone(), schemaVersion: null }],
       ["missing schemaRepair key", { ...clone(), attempts: [
         (() => { const a = { ...clone().attempts[0] }; delete a.schemaRepair; return a; })(),
         clone().attempts[1],
@@ -234,6 +248,36 @@ describe("reader distinguishes missing / unknown-version / malformed / valid (C3
     for (const [name, value] of cases) {
       expect([name, readSemanticAttempts(value).status]).toEqual([name, "malformed"]);
     }
+  });
+
+  test("cross-field validation against the containing report (R09 layer 2)", () => {
+    const withDisposition = (disposition: string, semanticStatus: string) => ({
+      semantic: { status: semanticStatus },
+      semanticAttempts: { ...clone(), candidateDisposition: disposition },
+    });
+    expect(validateSemanticAttemptsInReport(
+      withDisposition("accepted-for-commit", "success"),
+    )).toBe("consistent");
+    expect(validateSemanticAttemptsInReport(
+      withDisposition("accepted-for-commit", "failed"),
+    )).toBe("contradictory");
+    expect(validateSemanticAttemptsInReport(
+      withDisposition("persistence-failed", "failed"),
+    )).toBe("consistent");
+    expect(validateSemanticAttemptsInReport(
+      withDisposition("persistence-failed", "success"),
+    )).toBe("contradictory");
+    // rejected / no-candidate carry no report-level implication.
+    expect(validateSemanticAttemptsInReport(
+      withDisposition("rejected", "failed"),
+    )).toBe("not-applicable");
+    // Absent or unreadable extension: never invalidates a valid report.
+    expect(validateSemanticAttemptsInReport({ semantic: { status: "success" } }))
+      .toBe("not-applicable");
+    expect(validateSemanticAttemptsInReport({
+      semantic: { status: "success" },
+      semanticAttempts: { ...clone(), schemaVersion: 99 },
+    })).toBe("not-applicable");
   });
 
   test("valid records keep nulls as unknown, never coerce to zero", () => {

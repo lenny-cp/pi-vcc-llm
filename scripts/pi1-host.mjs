@@ -63,7 +63,10 @@ const resolveProvenLkg = (branch, semanticType) => {
       if (report.schemaVersion !== 1) return false;
       if (report.compactor !== undefined && report.compactor !== 'pi-vcc') return false;
       if (report.stage !== undefined && report.stage !== 'prepared') return false;
-      if (report.mode !== undefined && report.mode !== 'deterministic' && report.mode !== 'hybrid') return false;
+      // E03-B/C.1 R08: an explicit deterministic mode never proves a semantic
+      // success even when semantic.status says success; terse historical
+      // records that omit the mode stay eligible.
+      if (report.mode !== undefined && report.mode !== 'hybrid') return false;
       const semantic = report.semantic;
       if (typeof semantic !== 'object' || semantic === null) return false;
       if (semantic.status !== 'success') return false;
@@ -662,6 +665,89 @@ export default function () {
       assert(!JSON.stringify(terminalCheckpoint?.details).includes('SECRET'),
         'no raw provider text leaks into the terminal-failure report');
 
+      // E03-B/C.1 R07 on the real host: retry exhaustion. maxAttempts 2 with
+      // two consecutive allowlisted 502s: exactly two identical dispatches,
+      // both attempts observed, no replacement memory, the stale Last Known
+      // Good memory retained, terminal disposition rejected.
+      faux.setResponses([
+        fauxAssistantMessage('Work before the retry-exhaustion control.'),
+        fauxAssistantMessage('More work before the retry-exhaustion control.'),
+      ]);
+      await session.prompt('Prepare the retry-exhaustion control.');
+      await session.prompt('Continue towards the retry-exhaustion control.');
+      semanticConfig(true, 2);
+      const semanticRequestsBeforeExhaust = semanticRequests.length;
+      const semanticEntriesBeforeExhaust = session.sessionManager.getBranch().filter(
+        e => e.type === 'custom' && e.customType === semanticType).length;
+      semanticQueue.push(
+        { status: 502, reply: { error: { code: 'structured_output_failed',
+          message: 'SECRET exhaust detail one' } } },
+        { status: 502, reply: { error: { code: 'structured_output_failed',
+          message: 'SECRET exhaust detail two' } } },
+      );
+      const exhausted = await session.compact('__pi_vcc__');
+      assert.equal(semanticRequests.length, semanticRequestsBeforeExhaust + 2,
+        'retry exhaustion dispatched exactly two attempts');
+      const exhaustRequest1 = semanticRequests[semanticRequests.length - 2];
+      const exhaustRequest2 = semanticRequests[semanticRequests.length - 1];
+      assert.deepEqual(exhaustRequest1.body, exhaustRequest2.body,
+        'the exhausted retry re-dispatched the identical request');
+      const exhaustBranch = session.sessionManager.getBranch();
+      const exhaustCheckpoint = exhaustBranch.findLast(e => e.type === 'compaction');
+      assert.equal(exhaustCheckpoint?.details?.semanticCompaction?.status, 'failed');
+      assert.equal(exhaustCheckpoint?.details?.semanticCompaction?.failureCode, 'http');
+      assert.equal(exhaustCheckpoint?.details?.report?.semantic?.memory, 'stale');
+      const exhaustAttempts = exhaustCheckpoint?.details?.report?.semanticAttempts;
+      assert.equal(exhaustAttempts?.schemaVersion, 1);
+      assert.equal(exhaustAttempts?.requestCount, 2);
+      assert.equal(exhaustAttempts?.attempts?.length, 2);
+      assert.equal(exhaustAttempts?.candidateDisposition, 'rejected');
+      for (const [index, attempt] of exhaustAttempts.attempts.entries()) {
+        assert.equal(attempt.ordinal, index + 1);
+        assert.equal(attempt.outcome, 'request-failed');
+        assert.equal(attempt.failureCode, 'http');
+        assert.equal(attempt.httpStatus, 502);
+        assert.equal(attempt.providerErrorCode, 'structured_output_failed');
+        assert.equal(attempt.usage?.totalTokens, null);
+      }
+      assert.equal(session.sessionManager.getBranch().filter(
+        e => e.type === 'custom' && e.customType === semanticType).length,
+        semanticEntriesBeforeExhaust,
+        'exhaustion appended no replacement memory');
+      assert(exhausted.summary.includes('may be outdated'),
+        'the exhausted sequence retains the stale memory marker');
+      assert(exhausted.summary.includes('Retried decision after a structured-output failure'),
+        'the exhausted sequence retains the last committed memory');
+      assert(!JSON.stringify(exhaustCheckpoint?.details).includes('SECRET'),
+        'no raw provider text leaks from the exhausted sequence');
+      assert.equal(resolveProvenLkg(exhaustBranch, semanticType)?.decisions?.[0]?.id, 'decision-retry',
+        'exhaustion leaves the last proven Last Known Good memory untouched');
+
+      // E03-B/C.1 R08 negative controls for the independent host resolver:
+      // an explicit deterministic report contradicts its own claimed semantic
+      // success and must fail closed, while a terse historical record without
+      // a mode stays eligible.
+      const contradictoryBranch = [
+        { type: 'custom', id: 'mem-contradictory', customType: semanticType,
+          data: { schemaVersion: 1, updatedAt: '2026-01-01T00:00:00.000Z', goals: [], findings: [],
+            decisions: [{ id: 'decision-contradictory', decision: 'Contradictory report memory',
+              status: 'active', evidenceEntryIds: [] }],
+            rejectedApproaches: [], openQuestions: [], blockers: [], preferences: [] } },
+        { type: 'compaction', id: 'comp-contradictory', parentId: 'mem-contradictory',
+          details: { compactor: 'pi-vcc', report: { schemaVersion: 1, mode: 'deterministic',
+            semantic: { status: 'success', memory: 'fresh', failureCode: null } } } },
+      ];
+      assert.equal(resolveProvenLkg(contradictoryBranch, semanticType), null,
+        'R08: a deterministic report never proves a semantic success');
+      const terseBranch = [
+        ...contradictoryBranch.slice(0, 1),
+        { type: 'compaction', id: 'comp-terse', parentId: 'mem-contradictory',
+          details: { compactor: 'pi-vcc', report: { schemaVersion: 1,
+            semantic: { status: 'success', memory: 'fresh', failureCode: null } } } },
+      ];
+      assert.equal(resolveProvenLkg(terseBranch, semanticType)?.decisions?.[0]?.id, 'decision-contradictory',
+        'R08: a terse historical record without a mode stays eligible');
+
       semanticConfig(false);
       faux.setResponses([
         fauxAssistantMessage('Deterministic continuation.'),
@@ -672,10 +758,10 @@ export default function () {
       const beforeDisabledCalls = faux.state.callCount;
       await session.compact('__pi_vcc__');
       assert.equal(faux.state.callCount, beforeDisabledCalls);
-      assert.equal(semanticRequests.length, 8,
-        'disabled mode makes no semantic request (success, truncated, empty-candidate, abort, recovery, retry x2, terminal-error)');
+      assert.equal(semanticRequests.length, 10,
+        'disabled mode makes no semantic request (success, truncated, empty-candidate, abort, recovery, retry x2, terminal-error, retry-exhausted x2)');
       console.log(JSON.stringify({ semanticLifecycle: 'pass', pi: sdk.VERSION,
-        requests: semanticRequests.length, outcomes: ['success', 'truncated', 'empty-candidate', 'abort-orphan', 'recovery', 'retry-success', 'terminal-error', 'disabled'] }));
+        requests: semanticRequests.length, outcomes: ['success', 'truncated', 'empty-candidate', 'abort-orphan', 'recovery', 'retry-success', 'terminal-error', 'retry-exhausted', 'disabled'] }));
     } finally {
       writeFileSync(vccConfigPath, JSON.stringify({ overrideDefaultCompaction: true, debug: false, semanticCompaction: { enabled: false } }));
       if (semanticServer.listening) {

@@ -159,6 +159,9 @@ export interface SemanticCompletionResult {
   content: string;
   finishReason: SemanticFinishReason | null;
   usage: SemanticUsageCounts;
+  /** The actual observed HTTP status of the successful response (R05).
+   * Callers must record this verbatim, never assume 200. */
+  httpStatus: number;
 }
 
 export interface SemanticCompletionPrompts {
@@ -185,6 +188,14 @@ export const requestSemanticCompletion = async (options: {
   const abortFromParent = () => controller.abort();
   if (options.signal?.aborted) controller.abort();
   else options.signal?.addEventListener("abort", abortFromParent, { once: true });
+
+  // R06: response handling — including body parsing — is inside the deadline.
+  // A timer callback cannot run during synchronous parsing, so wall-clock
+  // expiry is checked explicitly at every await boundary. This is the limit
+  // of cancellation in single-threaded JavaScript: a long synchronous decode
+  // delays the timer but is still detected here.
+  const deadlineAt = Date.now() + options.settings.timeoutMs;
+  const deadlineExpired = () => timedOut || Date.now() >= deadlineAt;
 
   const timeout = setTimeout(() => {
     timedOut = true;
@@ -239,7 +250,7 @@ export const requestSemanticCompletion = async (options: {
         }),
       });
     } catch (error) {
-      if (timedOut) throw new SemanticClientError("timeout", { dispatched });
+      if (deadlineExpired()) throw new SemanticClientError("timeout", { dispatched });
       if (controller.signal.aborted) throw new SemanticClientError("aborted", { dispatched });
       if (error instanceof SemanticClientError) {
         // Any error surfacing from fetchImpl means the transport was
@@ -254,7 +265,7 @@ export const requestSemanticCompletion = async (options: {
       throw new SemanticClientError("network", { dispatched });
     }
     const httpStatus = response.status;
-    if (timedOut) throw new SemanticClientError("timeout", { dispatched: true, httpStatus });
+    if (deadlineExpired()) throw new SemanticClientError("timeout", { dispatched: true, httpStatus });
     if (controller.signal.aborted) throw new SemanticClientError("aborted", { dispatched: true, httpStatus });
     if (!response.ok) {
       // B1: classify the HTTP status and copy only an allowlisted provider
@@ -272,6 +283,14 @@ export const requestSemanticCompletion = async (options: {
       } catch {
         // A bodyless or malformed error body simply has no known code.
       }
+      // R06: the error-body parse is response handling and stays inside the
+      // deadline; an expired deadline classifies as timeout, not http.
+      if (deadlineExpired()) {
+        throw new SemanticClientError("timeout", { dispatched: true, httpStatus, usage: errorUsage });
+      }
+      if (controller.signal.aborted) {
+        throw new SemanticClientError("aborted", { dispatched: true, httpStatus, usage: errorUsage });
+      }
       throw new SemanticClientError("http", {
         dispatched: true, httpStatus, providerErrorCode, usage: errorUsage,
       });
@@ -283,7 +302,7 @@ export const requestSemanticCompletion = async (options: {
     } catch {
       throw new SemanticClientError("empty-response", { dispatched: true, httpStatus });
     }
-    if (timedOut) throw new SemanticClientError("timeout", { dispatched: true, httpStatus });
+    if (deadlineExpired()) throw new SemanticClientError("timeout", { dispatched: true, httpStatus });
     if (controller.signal.aborted) throw new SemanticClientError("aborted", { dispatched: true, httpStatus });
     const choice = (payload as any)?.choices?.[0];
     const finishReason = mapSemanticFinishReason(choice?.finish_reason);
@@ -300,7 +319,7 @@ export const requestSemanticCompletion = async (options: {
         dispatched: true, httpStatus, finishReason, usage: extractSemanticUsage(payload),
       });
     }
-    return { content, finishReason, usage: extractSemanticUsage(payload) };
+    return { content, finishReason, usage: extractSemanticUsage(payload), httpStatus };
   } finally {
     clearTimeout(timeout);
     options.signal?.removeEventListener("abort", abortFromParent);

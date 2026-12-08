@@ -384,6 +384,23 @@ describe("E03-A last-known-good resolution over active ancestry", () => {
     }
   });
 
+  test("R08: an explicit deterministic report never proves a semantic success", () => {
+    // E03-B/C.1 R08: a report that explicitly states deterministic mode
+    // contradicts a claimed semantic success and fails closed even when the
+    // semantic outcome block looks perfect.
+    const branch = [
+      memoryEntry("m1", validMemory()),
+      vccCompaction("c1", "m1"),
+      memoryEntry("m2", { ...validMemory(), currentState: { summary: "Deterministic-mode record" } }),
+      vccCompaction("c2", "m2", {
+        report: { schemaVersion: 1, stage: "prepared", mode: "deterministic",
+          semantic: { status: "success", memory: "fresh", failureCode: null } },
+      }),
+    ];
+    expect(resolveLastKnownGoodMemory(branch)?.currentState?.summary)
+      .toBe("Approach B is being implemented");
+  });
+
   test("R01: historical valid VCC checkpoints with full and terse reports stay eligible", () => {
     // A complete report v1 as buildCompactionReport emits it for a successful
     // hybrid pass, and a terse historical record, both remain selectable.

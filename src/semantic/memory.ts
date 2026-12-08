@@ -4,6 +4,7 @@ import {
   SemanticClientError,
   emptySemanticUsage,
   requestSemanticCompletion,
+  type SemanticClientFailure,
 } from "./client";
 import {
   SemanticMemorySchema,
@@ -223,10 +224,12 @@ const provenSemanticSuccess = (entry: Record<string, any>): boolean => {
     if (report.schemaVersion !== 1) return false;
     // Consistency: a report from another compactor is not a VCC success.
     if (report.compactor !== undefined && report.compactor !== "pi-vcc") return false;
-    // Consistency: an explicitly incompatible stage or mode is rejected.
-    // Terse historical reports that simply omit these fields stay eligible.
+    // Consistency: an explicitly incompatible stage is rejected. R08: an
+    // explicit deterministic report never proves a semantic success; only an
+    // explicit hybrid mode is compatible. Terse historical records that
+    // simply omit the mode stay eligible.
     if (report.stage !== undefined && report.stage !== "prepared") return false;
-    if (report.mode !== undefined && report.mode !== "deterministic" && report.mode !== "hybrid") return false;
+    if (report.mode !== undefined && report.mode !== "hybrid") return false;
     const semantic = report.semantic;
     if (typeof semantic !== "object" || semantic === null) return false;
     if (semantic.status !== "success") return false;
@@ -470,6 +473,9 @@ export const runSemanticCompaction = async (options: {
       let content: string;
       let finishReason: SemanticAttemptV1["finishReason"] = null;
       let usage = emptySemanticUsage();
+      // R05: the actually observed HTTP status, recorded verbatim. Never a
+      // hardcoded assumption; null only when no response was observed.
+      let observedHttpStatus: number | null = null;
       try {
         const result = await requestSemanticCompletion({
           settings: { ...settings, timeoutMs: remainingMs() },
@@ -482,6 +488,7 @@ export const runSemanticCompaction = async (options: {
         content = result.content;
         finishReason = result.finishReason;
         usage = result.usage;
+        observedHttpStatus = result.httpStatus;
       } catch (error) {
         const clientError = error instanceof SemanticClientError ? error : null;
         const code: SemanticFailureCode = clientError?.code === "aborted" && deadlineExceeded
@@ -519,7 +526,7 @@ export const runSemanticCompaction = async (options: {
           durationMs: elapsed(),
           outcome: "candidate-rejected",
           failureCode: "invalid-json",
-          httpStatus: 200,
+          httpStatus: observedHttpStatus,
           providerErrorCode: null,
           finishReason,
           schemaRepair: null,
@@ -538,7 +545,7 @@ export const runSemanticCompaction = async (options: {
           durationMs: elapsed(),
           outcome: "candidate-rejected",
           failureCode: "schema-validation",
-          httpStatus: 200,
+          httpStatus: observedHttpStatus,
           providerErrorCode: null,
           finishReason,
           schemaRepair: true,
@@ -572,7 +579,7 @@ export const runSemanticCompaction = async (options: {
           durationMs: elapsed(),
           outcome: "candidate-rejected",
           failureCode: "empty-candidate",
-          httpStatus: 200,
+          httpStatus: observedHttpStatus,
           providerErrorCode: null,
           finishReason,
           schemaRepair: Boolean(schemaIssue),
@@ -589,7 +596,7 @@ export const runSemanticCompaction = async (options: {
           durationMs: elapsed(),
           outcome: "candidate-rejected",
           failureCode: "schema-validation",
-          httpStatus: 200,
+          httpStatus: observedHttpStatus,
           providerErrorCode: null,
           finishReason,
           schemaRepair: Boolean(schemaIssue),
@@ -598,11 +605,36 @@ export const runSemanticCompaction = async (options: {
         terminal = new SemanticCompactionError("schema-validation");
         break;
       }
+      // R06: the shared absolute deadline and the linked abort cover response
+      // handling, decoding, validation, normalization and final acceptance.
+      // Timer callbacks cannot run during synchronous processing, so the
+      // wall clock is checked here explicitly: a candidate is only accepted
+      // while the deadline has not expired and the operation is not aborted.
+      // Limit of cancellation: single-threaded JavaScript cannot interrupt a
+      // long synchronous decode; expiry is detected at this boundary instead.
+      if (controller.signal.aborted || Date.now() >= deadlineAt) {
+        // The attempt produced a gate-passing candidate but was not accepted;
+        // the observation is kept and the terminal code preserves it.
+        recordAttempt({
+          durationMs: elapsed(),
+          outcome: "candidate-valid",
+          failureCode: null,
+          httpStatus: observedHttpStatus,
+          providerErrorCode: null,
+          finishReason,
+          schemaRepair: Boolean(schemaIssue),
+          usage,
+        });
+        terminal = new SemanticCompactionError(
+          deadlineExceeded || Date.now() >= deadlineAt ? "timeout" : "aborted",
+        );
+        break;
+      }
       recordAttempt({
         durationMs: elapsed(),
         outcome: "candidate-valid",
         failureCode: null,
-        httpStatus: 200,
+        httpStatus: observedHttpStatus,
         providerErrorCode: null,
         finishReason,
         // A repair cannot establish truth; it is telemetry only (B3).

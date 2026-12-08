@@ -15,7 +15,7 @@ Status: E02 evaluated; E03 and evaluation kit v0.2 implementation contracts prop
 | --- | --- | --- |
 | E01 native Pi | Observed, evaluated | 18 compactions; 267,010 reported compaction output tokens; separate workload |
 | E02 existing hybrid | Observed, evaluated | Six persisted compactions: four fresh, one empty, one failed/stale; 4,337 observed semantic output tokens with one unknown failed-request usage; not controlled A/B |
-| E03-A/B/C reliable VCC | A/A.1 implemented and independently reviewed (56925e5, 477b297, 827b85b); B/C implemented locally, pending review and official gates | Last-good integrity; bounded structured-output retry; versioned attempt telemetry; locked Pi 1.8.0 SDK and real-host validation. B/C status and evidence: [Pi compatibility](lim-pi-compatibility.md) |
+| E03-A/B/C reliable VCC | A/A.1 implemented and independently reviewed (56925e5, 477b297, 827b85b); B/C implemented locally (1c1b212) with review hardening for R04–R09, pending official gates and re-review | Last-good integrity; bounded structured-output retry; versioned attempt telemetry; locked Pi 1.8.0 SDK and real-host validation. B/C status and evidence: [Pi compatibility](lim-pi-compatibility.md) |
 | E03-D bounded summary | After A/B/C review, P0 | Separate policy/commit and bounded deterministic history; preserve critical state or explicitly report infeasibility |
 | Evaluation kit v0.2 | Parallel, P0 | Offline reader, compatibility, usage coverage, memory evolution, provenance, context/cache; shell/RTK and reasoning analysis in subsequent increments |
 | E04 context lifecycle manager | Planned | Stable identities, explicit constraints and scope, source index, selective rehydration, adaptive retention; cache-aware policy only after evidence |

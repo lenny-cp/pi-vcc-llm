@@ -144,17 +144,53 @@ export const buildSemanticAttempts = (
 
 export type SemanticAttemptsReadStatus = "missing" | "unknown-version" | "malformed" | "valid";
 
-/** Strict consumer-side reader (C3): distinguishes missing, unknown version,
- * malformed and valid, per the contract. Unknown string codes or structural
- * inconsistencies are malformed, not silently repaired. */
+// R09: the retry-eligibility rule mirrors the producer-side B3 set. It is
+// duplicated here (rather than imported from semantic/memory) to keep the
+// report module dependency-free; both sides must stay in sync.
+const RETRYABLE_FAILURE_CODES: ReadonlySet<string> = new Set([
+  "invalid-json", "schema-validation", "empty-response", "empty-candidate",
+]);
+const isRetryEligible = (attempt: SemanticAttemptV1): boolean => {
+  if (attempt.outcome === "candidate-valid") return false;
+  const code = attempt.failureCode;
+  if (code === null) return false;
+  return RETRYABLE_FAILURE_CODES.has(code)
+    || (code === "http" && attempt.httpStatus === 502
+      && attempt.providerErrorCode === "structured_output_failed");
+};
+
+/** Strict consumer-side reader (C3, R09): distinguishes missing, unknown
+ * version, malformed and valid, per the contract. Validation has two layers:
+ *
+ * 1. EXTENSION-ONLY (this function): structure, allowlists, contiguity and
+ *    the internal consistency rules of the extension itself — schemaVersion
+ *    semantics (missing extension property -> "missing"; explicit null ->
+ *    "malformed"; positive integer != 1 -> "unknown-version"; any other
+ *    schemaVersion value -> "malformed"), outcome/failureCode pairing, and
+ *    cross-ATTEMPT rules: a non-retryable failure may not be followed by
+ *    another attempt; accepted-for-commit / persistence-failed require a
+ *    final candidate-valid attempt.
+ * 2. CROSS-FIELD against the CONTAINING report (validateSemanticAttemptsIn
+ *    Report): the hook-level invariants that only the containing report can
+ *    decide (e.g. accepted-for-commit implies semantic.status "success").
+ *
+ * Unknown string codes or structural inconsistencies are malformed, not
+ * silently repaired. */
 export const readSemanticAttempts = (
   value: unknown,
 ): { status: SemanticAttemptsReadStatus; value?: SemanticAttemptsV1 } => {
-  if (value === undefined || value === null) return { status: "missing" };
+  if (value === undefined) return { status: "missing" };
+  // R09: an explicitly null extension is malformed, not missing.
+  if (value === null) return { status: "malformed" };
   if (typeof value !== "object" || Array.isArray(value)) return { status: "malformed" };
   const record = value as Record<string, unknown>;
   if (record.schemaVersion !== 1) {
-    return { status: typeof record.schemaVersion === "number" ? "unknown-version" : "malformed" };
+    // R09: a positive-integer unsupported version is unknown-version; an
+    // invalid type, zero, a negative or a fractional value is malformed.
+    const version = record.schemaVersion;
+    return typeof version === "number" && Number.isSafeInteger(version) && version > 0
+      ? { status: "unknown-version" }
+      : { status: "malformed" };
   }
   const { requestCount, attempts, candidateDisposition, usageComplete } = record;
   if (typeof requestCount !== "number" || !Number.isSafeInteger(requestCount)
@@ -222,6 +258,29 @@ export const readSemanticAttempts = (
     && attempt.usage.completionTokens !== null
     && attempt.usage.totalTokens !== null);
   if (usageComplete !== expectedUsageComplete) return { status: "malformed" };
+  // R09 cross-attempt rules (extension-internal consistency):
+  // - candidate-valid never carries a failure code;
+  // - a failed/rejected attempt always carries a failure code;
+  // - a non-retryable failure may not be followed by another attempt
+  //   (the producer never dispatches one, so such a record is malformed);
+  // - accepted-for-commit / persistence-failed require a final
+  //   candidate-valid attempt.
+  for (let index = 0; index < parsed.length; index++) {
+    const attempt = parsed[index];
+    const last = index === parsed.length - 1;
+    if (attempt.outcome === "candidate-valid") {
+      if (attempt.failureCode !== null) return { status: "malformed" };
+      if (!last) return { status: "malformed" };
+    } else if (attempt.failureCode === null) {
+      return { status: "malformed" };
+    }
+    if (!last && !isRetryEligible(attempt)) return { status: "malformed" };
+  }
+  if ((candidateDisposition === "accepted-for-commit"
+      || candidateDisposition === "persistence-failed")
+      && !(parsed.length > 0 && parsed[parsed.length - 1].outcome === "candidate-valid")) {
+    return { status: "malformed" };
+  }
   return {
     status: "valid",
     value: {
@@ -232,6 +291,39 @@ export const readSemanticAttempts = (
       usageComplete,
     },
   };
+};
+
+/** R09 layer 2: cross-field validation against the CONTAINING report. These
+ * are hook-level invariants that only the containing report can decide, so
+ * they are deliberately NOT part of the extension-only reader above (an
+ * unknown or malformed extension never invalidates an otherwise valid
+ * report). Returns:
+ *  - "not-applicable": no extension present, or it does not read as valid,
+ *    or the disposition carries no report-level implication;
+ *  - "consistent": the report agrees with the disposition invariants
+ *    (accepted-for-commit => semantic.status "success";
+ *     persistence-failed => semantic.status "failed");
+ *  - "contradictory": the containing report disagrees. */
+export const validateSemanticAttemptsInReport = (
+  report: unknown,
+): "consistent" | "contradictory" | "not-applicable" => {
+  if (typeof report !== "object" || report === null) return "not-applicable";
+  const record = report as Record<string, unknown>;
+  if (!Object.prototype.hasOwnProperty.call(record, "semanticAttempts")) return "not-applicable";
+  const read = readSemanticAttempts(record.semanticAttempts);
+  if (read.status !== "valid" || !read.value) return "not-applicable";
+  const semantic = record.semantic;
+  const status = typeof semantic === "object" && semantic !== null
+    ? (semantic as Record<string, unknown>).status
+    : undefined;
+  switch (read.value.candidateDisposition) {
+    case "accepted-for-commit":
+      return status === "success" ? "consistent" : "contradictory";
+    case "persistence-failed":
+      return status === "failed" ? "consistent" : "contradictory";
+    default:
+      return "not-applicable";
+  }
 };
 
 export type SemanticOutcome = {
