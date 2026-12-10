@@ -18,7 +18,10 @@ describe("normalize", () => {
       toolResult("read", "code"),
       assistantText("done"),
     ];
-    const agent = new Agent({ initialState: { messages } });
+    const agent = new Agent({
+      initialState: { messages },
+      streamFn: () => { throw new Error("Normalization fixture must not call a model"); },
+    });
     const snapshot = structuredClone(agent.state.messages);
     const blocks = normalize(agent.state.messages as Message[]);
     expect(blocks.map(block => block.kind)).toEqual(["user", "tool_call", "tool_result", "assistant"]);
