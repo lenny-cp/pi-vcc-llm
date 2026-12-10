@@ -7,3 +7,5 @@ run_compare.ts
 research/
 demo.cast
 local/
+.tmp/
+pi-session-eval/

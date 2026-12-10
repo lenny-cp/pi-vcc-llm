@@ -7,3 +7,6 @@ knip.json
 demo.gif
 .pi/
 compat/
+.tmp/
+local/
+pi-session-eval/

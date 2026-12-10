@@ -1,8 +1,12 @@
 # V2 ÔÇö Pi SDK compatibility
 
-## Active support policy (2026-12-08)
+## Active support policy (2026-12-10)
 
-Operator decision: Pi 1.8.0 is the sole required SDK and host lifecycle baseline for E03; no rollback to Pi 1.5.0 is planned. The 1.5.0 lifecycle, dependency refresh and CI gates are retired, not failed or pending. Keep the historical lock pair and evidence below as reference only. The E03 offline CI runs the exact root lock, typecheck, unit/regression suites and real Pi 1.8.0 host lifecycle. The requirement for active-lineage, cancellation and orphan protection is unchanged. Future SDK upgrades require an explicit acceptance decision. Historical JSONL reader compatibility remains independent of runtime SDK support.
+The operator selected Pi 1.9.0 as the active host and SDK baseline for E03. CI runs
+the exact root lock, typecheck, unit tests, regression tests and the Pi 1.9.0
+host lifecycle. The real-workload acceptance run must verify persistence on the
+selected ancestry and record the effective profile. Pi 1.5.0 and Pi 1.8.0 results
+below document earlier runtime baselines.
 
 ## Historical V2 evidence
 

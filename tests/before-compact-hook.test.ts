@@ -12,7 +12,7 @@ import { VCC_RESUME_CUSTOM_TYPE } from "../src/core/invisible-continue";
 
 let tmpDir: string;
 let CONFIG_PATH: string;
-const DEBUG_PATH = "/tmp/pi-vcc-debug.json";
+const DEBUG_PATH = join(tmpdir(), "pi-vcc-debug.json");
 
 beforeAll(() => {
   tmpDir = mkdtempSync(join(tmpdir(), "pi-vcc-test-"));

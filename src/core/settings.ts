@@ -66,7 +66,7 @@ export interface PiVccSettings {
    * falls back to pi core's default LLM-based compaction.
    */
   overrideDefaultCompaction: boolean;
-  /** Write debug snapshot to /tmp/pi-vcc-debug.json on each compaction. */
+  /** Write pi-vcc-debug.json to the system temporary directory on each compaction. */
   debug: boolean;
   /**
    * Per-model compaction thresholds. Keys are matched against

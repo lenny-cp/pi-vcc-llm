@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { statSync, writeFileSync } from "fs";
-import { resolve } from "path";
+import { tmpdir } from "os";
+import { join, resolve } from "path";
 import { compile, SEPARATOR, type CompileInput } from "../core/summarize";
 import {
   CODEX_CONTEXT_OVERFLOW_COMPACT_INSTRUCTION,
@@ -96,7 +97,7 @@ const computeMessageRange = (
 
 const dbg = (settings: PiVccSettings, data: Record<string, unknown>) => {
   if (!settings.debug) return;
-  try { writeFileSync("/tmp/pi-vcc-debug.json", JSON.stringify(data, null, 2)); } catch {}
+  try { writeFileSync(join(tmpdir(), "pi-vcc-debug.json"), JSON.stringify(data, null, 2)); } catch {}
 };
 
 const previewContent = (content: unknown): string => {
