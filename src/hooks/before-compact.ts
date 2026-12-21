@@ -13,6 +13,7 @@ import {
 } from "../core/codex-output-limit";
 import { loadSettings, getModelThreshold, resolveSemanticEndpoint, type PiVccSettings } from "../core/settings";
 import { resolveContextBudget } from "../core/context-budget";
+import { planRetention } from "../core/adaptive-retention";
 import {
   buildCompactionReport,
   buildSemanticAttempts,
@@ -635,8 +636,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
     const maxKeptTokens = contextWindow > 0
       ? Math.max(2048, contextWindow - outputReserve - overhead)
       : keepRecentTokens;
-    // Advisory comparison against the current cut policy. Neither the 4K
-    // candidate margin nor the recommendation is applied to runtime settings.
+    // The trigger remains advisory. E04-E optionally uses the soft retention target.
     const budgetPlan = resolveContextBudget({
       contextWindow: ctx?.model?.contextWindow,
       maxOutputTokens: ctx?.model?.maxTokens,
@@ -647,9 +647,11 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
       semanticMaxOutputTokens: settings.semanticCompaction.enabled
         ? settings.semanticCompaction.maxOutputTokens : undefined,
     });
+    const retention = settings.adaptiveRetention === true
+      ? planRetention(budgetPlan, maxKeptTokens, branchEntries, ctx.model) : undefined;
     const ownCut = buildOwnCut(branchEntries as any[], {
       maxKeptTokens,
-      targetKeptTokens: keepRecentTokens,
+      targetKeptTokens: retention?.targetTokens ?? keepRecentTokens,
     });
     if (!ownCut.ok) {
       const lastComp = [...branchEntries].reverse().find((e: any) => e.type === "compaction");
@@ -778,6 +780,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
       compactor: "pi-vcc",
       version: 1,
       budgetPlan,
+      ...(retention ? { retention } : {}),
       sections,
       sourceMessageCount: agentMessages.length,
       previousSummaryUsed: Boolean(preparation.previousSummary),

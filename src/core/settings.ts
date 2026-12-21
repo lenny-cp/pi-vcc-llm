@@ -94,6 +94,8 @@ export interface PiVccSettings {
    * pi-vcc compiler. Disabled by default and always fails open to VCC-only.
    */
   semanticCompaction?: SemanticCompactionSettings;
+  /** E04-E. Adapt the soft tail target without changing the trigger. */
+  adaptiveRetention?: boolean;
   /**
    * E03-D: opt-in character budget for the final compaction summary.
    * Disabled by default; when disabled the composed summary and the report

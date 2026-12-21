@@ -1,4 +1,6 @@
 import type { ContextBudgetPlan } from "./core/context-budget";
+import type { planRetention } from "./core/adaptive-retention";
+import type { Lifecycle } from "./semantic/lifecycle";
 import type { CompactionReportV1 } from "./core/compaction-report";
 
 export interface PiVccCompactionDetails {
@@ -13,6 +15,8 @@ export interface PiVccCompactionDetails {
   compressionRatio?: number;
   /** Advisory budget calculation, not the actual cut policy or physical cache measurement. */
   budgetPlan?: ContextBudgetPlan;
+  retention?: ReturnType<typeof planRetention>;
+  lifecycle?: Lifecycle;
   /** Content-free prepared outcome. The containing session entry proves persistence. */
   report?: CompactionReportV1;
   /** ISO-8601 timestamp of when this compaction ran */
