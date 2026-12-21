@@ -40,7 +40,9 @@ def audit(path):
         if kind == "compaction" and details and details.get("compactor") == "pi-vcc":
             retention = details.get("retention") or {}
             lifecycle = details.get("lifecycle") or {}
-            if retention.get("schemaVersion") == 1 or lifecycle.get("schemaVersion") == 1:
+            plan = details.get("updatePlan") or {}
+            files = details.get("fileIndex") or {}
+            if any(part.get("schemaVersion") == 1 for part in (retention, lifecycle, plan, files)):
                 counts["checkpoints"] += 1
                 policy = retention.get("policy")
                 counts[policy if policy in ("cold-prefix", "budget", "legacy") else "unclassified"] += 1
@@ -48,6 +50,23 @@ def audit(path):
                 sem = report.get("semantic") or {}
                 state = sem.get("memory")
                 counts[state if state in ("fresh", "stale", "none") else "unknown_memory"] += 1
+                if files.get("schemaVersion") == 1:
+                    counts["file_checkpoints"] += 1
+                    counts["file_events"] += len(files.get("events", []))
+                if plan.get("schemaVersion") == 1 and plan.get("mode") in ("delta", "full"):
+                    mode = plan["mode"]
+                    counts[mode + "_planned"] += 1
+                    counts[mode + "_fresh"] += int(state == "fresh")
+                    counts["repeated_failures_before_cut"] += int(plan.get("repeatedFailure") is True)
+                    for attempt in (report.get("semanticAttempts") or {}).get("attempts", []):
+                        tokens = (attempt.get("usage") or {}).get("completionTokens")
+                        if type(tokens) is int and tokens >= 0:
+                            counts[mode + "_known_completion_tokens"] += tokens
+                            counts[mode + "_known_attempts"] += 1
+                        else:
+                            counts[mode + "_unknown_attempts"] += 1
+                if (report.get("summaryBudget") or {}).get("status") == "infeasible":
+                    counts["budget_infeasible"] += 1
                 failure = sem.get("failureCode")
                 if failure:
                     counts[failure if failure in ("timeout", "truncated", "schema-validation") else "other_failure"] += 1
