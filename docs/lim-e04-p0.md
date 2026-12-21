@@ -1,6 +1,6 @@
 # E04 P0 — Identity, scoped instructions and sources
 
-Status on 2026-12-21 — offline prototype on `dev/e04-p0`. E03 acceptance remains open. The installed dev5 extension and the LIM pin stay at 7aeb829. No rollout is part of this increment.
+Historical P0 milestone on 2026-12-21 — offline prototype on `dev/e04-p0`. E03 acceptance remains open. The subsequent [D and E field trial](lim-e04-recall-retention.md) supersedes this deployment status.
 
 ## Why this increment
 

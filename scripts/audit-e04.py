@@ -1,0 +1,87 @@
+"""Read local Pi JSONL and print aggregate E04 observations only. No inference."""
+import argparse
+import json
+from collections import Counter
+from pathlib import Path
+
+
+def ancestry(path):
+    # Keep links and roles, not prompt or tool bodies. Last persisted leaf per file.
+    entries = {}
+    leaf = None
+    with path.open(encoding="utf-8-sig") as stream:
+        for line in stream:
+            if not line.strip():
+                continue
+            entry = json.loads(line)
+            if entry["type"] == "session":
+                continue
+            leaf = entry["id"]
+            if not isinstance(leaf, str) or not leaf or leaf in entries:
+                raise ValueError("invalid or duplicate ID")
+            entries[leaf] = (entry["parentId"], entry["type"], entry.get("customType"),
+                             (entry.get("message") or {}).get("role"),
+                             entry.get("details") if entry["type"] == "compaction" else None)
+    chain = []
+    while leaf is not None:
+        parent, kind, custom, role, details = entries.pop(leaf)
+        chain.append((leaf, kind, custom, role, details))
+        leaf = parent
+    return reversed(chain)
+
+
+def audit(path):
+    counts = Counter()
+    roles = {}
+    previous = None
+    for entry_id, kind, custom, role, details in ancestry(path):
+        if kind == "message":
+            roles[entry_id] = role
+        if kind == "compaction" and details and details.get("compactor") == "pi-vcc":
+            retention = details.get("retention") or {}
+            lifecycle = details.get("lifecycle") or {}
+            if retention.get("schemaVersion") == 1 or lifecycle.get("schemaVersion") == 1:
+                counts["checkpoints"] += 1
+                policy = retention.get("policy")
+                counts[policy if policy in ("cold-prefix", "budget", "legacy") else "unclassified"] += 1
+                report = details.get("report") or {}
+                sem = report.get("semantic") or {}
+                state = sem.get("memory")
+                counts[state if state in ("fresh", "stale", "none") else "unknown_memory"] += 1
+                failure = sem.get("failureCode")
+                if failure:
+                    counts[failure if failure in ("timeout", "truncated", "schema-validation") else "other_failure"] += 1
+                if state == "fresh":
+                    if previous != ("custom", "pi-vcc-semantic-memory-v1"):
+                        counts["unlinked_memory"] += 1
+                    if lifecycle.get("schemaVersion") != 1:
+                        counts["missing_index"] += 1
+                    counts["active_constraint_occurrences"] += len(lifecycle.get("constraints", []))
+                    for item in lifecycle.get("sources", []):
+                        counts["indexed_items"] += 1
+                        if not item["references"]:
+                            counts["without_evidence"] += 1
+                        for ref in item["references"]:
+                            if ref["entryId"] not in roles or roles[ref["entryId"]] != ref["role"]:
+                                counts["invalid_references"] += 1
+        previous = (kind, custom)
+    return counts
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("sessions", type=Path)
+    root = parser.parse_args().sessions
+    if not root.is_dir():
+        parser.error("Expected a session directory")
+    totals = Counter(checkpoints=0, skipped_files=0)
+    for file in root.rglob("*.jsonl"):
+        try:
+            result = audit(file)
+        except (ValueError, KeyError, TypeError, AttributeError, OSError):
+            totals["skipped_files"] += 1
+            continue
+        if result["checkpoints"]:
+            totals["files_with_e04"] += 1
+        totals.update(result)
+    print(json.dumps(totals, sort_keys=True))
