@@ -1,4 +1,5 @@
 import { Type } from "typebox";
+import { recallCheckpointSources } from "../semantic/memory";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { readFileSync } from "fs";
 import { loadAllMessages } from "../core/load-messages";
@@ -84,7 +85,7 @@ export const registerRecallTool = (pi: ExtensionAPI) => {
     label: "VCC Recall",
     description:
       "Search session history. Defaults to active lineage; use scope:'all' to include off-lineage branches." +
-      " Supports regex queries, paging, and expand indices. " +
+      " Use source:'list' then source:'<key>' for bounded evidence from the active checkpoint. " +
       "Use scope:'compaction:N' to search within a specific compaction's message range.",
     promptSnippet:
       "vcc_recall: Search history; default scope is active lineage. " +
@@ -92,6 +93,7 @@ export const registerRecallTool = (pi: ExtensionAPI) => {
       "Use scope:'compaction:N' or scope:'compaction:latest' for targeted search within a compaction segment. " +
       "expand:[indices] returns full content for those entries, composable with query to expand matched results.",
     parameters: Type.Object({
+      source: Type.Optional(Type.String({ description: "Use list or a checkpoint item key alone. Active branch only." })),
       query: Type.Optional(
         Type.String({ description: "Search terms or regex pattern (e.g. 'hook|inject', 'fail.*build'). Multi-word = OR ranked by relevance." }),
       ),
@@ -106,6 +108,12 @@ export const registerRecallTool = (pi: ExtensionAPI) => {
       ),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      if (params.source !== undefined) {
+        const text = Object.keys(params).some(k => k !== "source")
+          ? "Use source alone without query, expand, page or scope."
+          : recallCheckpointSources(ctx.sessionManager.getBranch(), params.source.trim());
+        return { content: [{ type: "text", text }], details: undefined };
+      }
       const sessionFile = ctx.sessionManager.getSessionFile();
       if (!sessionFile) {
         return {

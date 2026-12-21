@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { recallCheckpointSources } from "../semantic/memory";
 import { loadAllMessages } from "../core/load-messages";
 import { searchEntries } from "../core/search-entries";
 import { formatRecallOutput } from "../core/format-recall";
@@ -10,8 +11,13 @@ const DEFAULT_RECENT = 25;
 
 export const registerVccRecallCommand = (pi: ExtensionAPI) => {
   pi.registerCommand("pi-vcc-recall", {
-    description: "Search session history. Defaults to active lineage; add scope:all for off-lineage branches.",
+    description: "Search history, or use source:list and source:<key> for active checkpoint evidence.",
     handler: async (args: string, ctx) => {
+      if (args.trim().startsWith("source:")) {
+        const content = recallCheckpointSources(ctx.sessionManager.getBranch(), args.trim().slice(7));
+        pi.sendMessage({ customType: "vcc-recall", content, display: true }, { triggerTurn: false });
+        return;
+      }
       const sessionFile = ctx.sessionManager.getSessionFile();
       if (!sessionFile) {
         ctx.ui.notify("No session file available.", "error");

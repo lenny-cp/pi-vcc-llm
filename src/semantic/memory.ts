@@ -1,7 +1,7 @@
 import type { SemanticCompactionSettings } from "../core/settings";
 import { Check } from "typebox/value";
 import {
-  advanceLifecycle, assignIdentities, constraintLines, LifecycleResponse, lifecyclePrompt, readActive,
+  advanceLifecycle, assignIdentities, constraintLines, LifecycleResponse, lifecyclePrompt, readActive, recallSources,
   type Lifecycle,
 } from "./lifecycle";
 import type { SemanticAttemptV1 } from "../core/compaction-report";
@@ -280,6 +280,12 @@ const resolveCheckpoint = (branchEntries: unknown[], lifecycle: boolean) => {
 
 export const resolveLastKnownGoodMemory = (branchEntries: unknown[]): SemanticMemory | null =>
   resolveCheckpoint(branchEntries, false)?.memory ?? null;
+
+export function recallCheckpointSources(branch: unknown[], key: string): string {
+  const checkpoint = resolveCheckpoint(branch, true);
+  if (!checkpoint?.active) return "No committed E04 source index on this branch.";
+  return recallSources(checkpoint.memory, checkpoint.active, branch.slice(0, checkpoint.index), key);
+}
 
 const section = (heading: string, lines: string[]): string =>
   lines.length ? `## ${heading}\n${lines.join("\n")}` : "";

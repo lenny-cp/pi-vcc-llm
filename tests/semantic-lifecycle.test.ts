@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { renderPreviousSemanticMemory, runSemanticCompaction, SEMANTIC_MEMORY_CUSTOM_TYPE } from "../src/semantic/memory";
 import { emptySemanticMemory } from "../src/semantic/schema";
+import { registerRecallTool } from "../src/tools/recall";
+import { registerVccRecallCommand } from "../src/commands/vcc-recall";
 
 const msg = (id: string, content: string, role = "user") => ({ type: "message", id, message: { role, content } });
 const branch = [
@@ -41,6 +43,47 @@ const committed = (pass: Awaited<ReturnType<typeof simulate>>) => [
   } },
 ];
 const initial = () => simulate(branch, { ...delta, add: rules });
+
+test("selective recall is bounded, branch-local and ignores forged source links", async () => {
+  const pass = await initial();
+  const entries = committed(pass);
+  const key = pass.memory.goals[0].id;
+  pass.lifecycle!.sources[0].references.push({ entryId: "foreign", role: "user" });
+  const ctx = { sessionManager: { getBranch: () => entries } };
+  let execute: any, handler: any, output: any;
+  const pi = {
+    registerTool: (tool: any) => { execute = tool.execute; },
+    registerCommand: (_: string, command: any) => { handler = command.handler; },
+    sendMessage: (msg: any, opts: any) => { output = { ...msg, ...opts }; },
+  } as any;
+  registerRecallTool(pi);
+  registerVccRecallCommand(pi);
+  await handler("source:list", ctx);
+  expect(output.content).toContain(key);
+  expect(output.triggerTurn).toBe(false);
+  const recall = async (params: object) => (await execute("", params, undefined, undefined, ctx)).content[0].text;
+  expect(await recall({ source: key })).toContain("Keep Mistral loaded.");
+  expect(await recall({ source: key })).not.toContain("foreign");
+  expect(await recall({ source: key, scope: "all" })).toContain("alone");
+  expect(await recall({ source: "foreign" })).toContain("No linked source");
+  entries.pop();
+  expect(await recall({ source: key })).toContain("No committed");
+});
+
+test("source excerpts contain text only, including for large assistant messages", async () => {
+  const pass = await simulate(branch, delta, { ...base, currentState: { summary: "Check", evidenceEntryIds: ["a1"] } });
+  const entries: any[] = committed(pass);
+  entries[1] = { ...entries[1], message: { role: "assistant", content: [
+    { type: "thinking", thinking: "PRIVATE" }, { type: "text", text: "x".repeat(900) + "TAIL" },
+  ] } };
+  let execute: any;
+  registerRecallTool({ registerTool: (tool: any) => { execute = tool.execute; } } as any);
+  const result = await execute("", { source: "state" }, undefined, undefined, { sessionManager: { getBranch: () => entries } });
+  const output = result.content[0].text;
+  expect(output).toContain('"truncated":true');
+  expect(output).not.toContain("PRIVATE");
+  expect(output).not.toContain("TAIL");
+});
 
 test("category and content determine identity across renumbering, status changes and reused model IDs", async () => {
   const first = await initial();
