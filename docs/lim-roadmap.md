@@ -1,6 +1,6 @@
 # LIM / VCC development roadmap
 
-Status: E02 evaluated; E03 and evaluation kit v0.2 implementation contracts proposed for review. The E-series identifies experiments/delivery gates; it does not renumber the historical V1–V6 documents or imply production acceptance.
+Status (2026-12-21): E03 RC1 implemented and observed in dev-work-v5. The field sample supports a reliability review. Formal acceptance remains open.
 
 ## Source of truth
 
@@ -15,9 +15,9 @@ Status: E02 evaluated; E03 and evaluation kit v0.2 implementation contracts prop
 | --- | --- | --- |
 | E01 native Pi | Observed, evaluated | 18 compactions; 267,010 reported compaction output tokens; separate workload |
 | E02 existing hybrid | Observed, evaluated | Six persisted compactions: four fresh, one empty, one failed/stale; 4,337 observed semantic output tokens with one unknown failed-request usage; not controlled A/B |
-| E03-A/B/C reliable VCC | A/A.1 implemented and independently reviewed (56925e5, 477b297, 827b85b); B/C implemented locally (1c1b212) with review hardening for R04–R09, pending official gates and re-review | Last-good integrity; bounded structured-output retry; versioned attempt telemetry; locked Pi 1.8.0 SDK and real-host validation. B/C status and evidence: [Pi compatibility](lim-pi-compatibility.md) |
-| E03-D bounded summary | After A/B/C review, P0 | Separate policy/commit and bounded deterministic history; preserve critical state or explicitly report infeasibility |
-| Evaluation kit v0.2 | Parallel, P0 | Offline reader, compatibility, usage coverage, memory evolution, provenance, context/cache; shell/RTK and reasoning analysis in subsequent increments |
+| E03-A/B/C reliable VCC | RC1 merged at 338364e, Pi 1.9.0 baseline at 05f2bbc | Verify model-specific failures, continuity and effective profile under the [acceptance matrix](lim-e03-spec.md) |
+| E03-D bounded summary | [Implemented](lim-e03-d-acceptance.md) in d7253a2 and corrected in e2ac730 | Review six infeasible budgets and check preservation of critical state |
+| Evaluation kit v0.2 | Preview contract and memory readers applied to real sessions | Resolve incomplete lineage coverage, annotate task boundaries and review memory quality |
 | E04 context lifecycle manager | Planned | Stable identities, explicit constraints and scope, source index, selective rehydration, adaptive retention; cache-aware policy only after evidence |
 | E05 controlled benchmark | Planned | Matched tasks/model/quant/engine/profile, multiple trials, independent oracle and failure accounting |
 
@@ -31,6 +31,30 @@ Specs first: if the implementer encounters an ambiguity, incompatible SDK behavi
 
 No push of implementation commits, merge, publishing, changes to global Pi/LIM configuration or production promotion without operator approval. The review branch for these documents is independent of the E02 baseline. Record the precise tested revision and effective profile. Keep LIM's existing inference/engine control independent; telemetry must not require engine switching, polling or new service dependencies.
 
+## Field review through 2026-12-21 14:11 UTC
+
+The dev-work-v5 inventory contains 208 persisted VCC entries across 32 session files since December 10. Counts include all readable VCC checkpoint records. They describe mixed models, context windows and workloads. Only three reports match the declared 97,280 / 24,576 context and output pair. The current guest runs Pi 1.10.0. Its pre-fix LIM receipt and previous copy both identify 05f2bbc. Individual historical entries cannot establish a full runtime profile.
+
+| Reported outcome | Count |
+| --- | ---: |
+| Fresh memory | 164 |
+| Last good memory reused | 27 |
+| Deterministic summary without memory | 17 |
+| Within summary budget | 202 |
+| Explicitly infeasible | 6 |
+
+The 44 semantic failures comprise 32 length stops, 11 timeouts and one HTTP error. Both Mistral 5 Nano aliases together account for all length stops and only three fresh results in 37 checkpoints. All seven December 21 entries in this snapshot reached 2,000 completion tokens with no prior memory available.
+
+The offline kit selected the last persisted leaf per file and ran `audit_contract(chain, True, True)`. All 198 VCC checkpoints in 31 readable trees passed structural checks, including 163 fresh candidates with confirmed shape. One file with ten checkpoints failed strict JSON parsing. Its records count only in the inventory. Across the 198 requests, 186 reported completion usage totalling 258,120 tokens. Twelve remain unknown.
+
+## Mistral 5 Nano correction (7aeb829)
+
+With semantic thinking disabled, the two observed Mistral 5 Nano IDs now request effort none and a reasoning cap of 250 within 2,000 output tokens. Basalt v0.10.0 maps none to low on this model. Normal agent requests and retry policy are unchanged.
+
+An isolated Pi 1.10.0 RPC replay of the December 21 14:00 UTC cut on Basalt with Mistral 5 Nano Preview MXFP4 (165,888 context, 8,192 model output) persisted fresh memory in one attempt. Both inputs measured 10,005 tokens. The original stopped at 2,000 and the replay completed at 1,082 without schema repair. Summary length was 9,304 UTF-16 units. At 106 s with concurrent activity, latency remains close to the 120 s deadline. The replay is excluded from field counts.
+
+Frozen Pi 1.9.0 verification in an isolated Windows copy passed typecheck, 647 Bun tests (real-sessions excluded), 27 regression tests and the host lifecycle. LIM installed the pinned commit in dev-work-v5. A new Pi 1.10.0 RPC process registered both VCC commands alongside refine. Existing interactive processes require reload.
+
 ## Next review
 
-Approve the E03 spec and shared telemetry contract; start runtime A and evaluator increment K1 independently. Review A before enabling retry; review A/B/C before bounded summary; run a new observed E03 session only after runtime gates pass. No production acceptance is inferred from E02.
+Validate fresh memory across consecutive Mistral checkpoints and inspect task transitions against source evidence. Review timeouts and infeasible summaries separately. Confirm the selected host and exact E03 profile before acceptance. E04 remains planned and controlled comparisons belong to E05.
