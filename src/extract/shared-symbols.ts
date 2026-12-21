@@ -1,12 +1,12 @@
 import type { NormalizedBlock, ToolResultIndex } from "../types";
 import { extractPath } from "../core/tool-args";
 
-const FILE_WRITE_TOOLS = new Set([
+export const FILE_WRITE_TOOLS = new Set([
   "Edit", "Write", "edit", "write", "edit_file", "write_file",
   "MultiEdit",
 ]);
 
-const FILE_READ_TOOLS = new Set([
+export const FILE_READ_TOOLS = new Set([
   "Read", "read", "read_file", "View",
 ]);
 

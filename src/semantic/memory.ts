@@ -1,5 +1,6 @@
 import type { SemanticCompactionSettings } from "../core/settings";
 import { Check } from "typebox/value";
+import { recallFiles } from "../core/file-index";
 import {
   advanceLifecycle, assignIdentities, constraintLines, LifecycleResponse, lifecyclePrompt, readActive, recallSources,
   type Lifecycle,
@@ -282,6 +283,7 @@ export const resolveLastKnownGoodMemory = (branchEntries: unknown[]): SemanticMe
   resolveCheckpoint(branchEntries, false)?.memory ?? null;
 
 export function recallCheckpointSources(branch: unknown[], key: string): string {
+  if (key === "files" || key.startsWith("files:")) return recallFiles(branch, key);
   const checkpoint = resolveCheckpoint(branch, true);
   if (!checkpoint?.active) return "No committed E04 source index on this branch.";
   return recallSources(checkpoint.memory, checkpoint.active, branch.slice(0, checkpoint.index), key);

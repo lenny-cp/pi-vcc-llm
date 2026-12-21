@@ -10,6 +10,7 @@ export interface CompileInput {
   messages: Message[];
   previousSummary?: string;
   fileOps?: FileOps;
+  fileOverview?: (blocks: ReturnType<typeof normalize>) => string[];
 }
 
 // Cache-friendly order: stable sections first, volatile sections last.
@@ -232,11 +233,12 @@ const mergeBriefTranscript = (prev: string, fresh: string): string => {
   return prev + "\n\n" + fresh;
 };
 
-const mergePrevious = (prev: string, fresh: string): string => {
+const mergePrevious = (prev: string, fresh: string, indexed = false): string => {
   // Merge header sections
   const headers = HEADER_NAMES
     .map((header) => {
       const freshSec = sectionOf(fresh, header);
+      if (indexed && header === "Files And Changes") return freshSec;
       const prevSec = sectionOf(prev, header);
       return mergeHeaderSection(header, prevSec, freshSec);
     })
@@ -261,13 +263,14 @@ const mergePrevious = (prev: string, fresh: string): string => {
 export const compile = (input: CompileInput): string => {
   const blocks = filterNoise(normalize(input.messages));
   const data = buildSections({ blocks, extraModified: input.fileOps?.modifiedFiles });
+  if (input.fileOverview) data.filesAndChanges = input.fileOverview(blocks);
   const fresh = formatSummary(data);
   // Strip any legacy RECALL_NOTE baked into prev summary (pre-fix format)
   // so merge doesn't re-stack it inside the brief.
   const prev = input.previousSummary
     ? stripRecallNote(input.previousSummary)
     : undefined;
-  const merged = prev ? mergePrevious(prev, fresh) : fresh;
+  const merged = prev ? mergePrevious(prev, fresh, !!input.fileOverview) : fresh;
   if (!merged) return "";
   return HANDFOFF_PREAMBLE + "\n\n" + merged;
 };

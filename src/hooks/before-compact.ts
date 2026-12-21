@@ -14,6 +14,7 @@ import {
 import { loadSettings, getModelThreshold, resolveSemanticEndpoint, type PiVccSettings } from "../core/settings";
 import { resolveContextBudget } from "../core/context-budget";
 import { planRetention } from "../core/adaptive-retention";
+import { buildFileIndex, type FileIndex } from "../core/file-index";
 import {
   buildCompactionReport,
   buildSemanticAttempts,
@@ -747,6 +748,15 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
       fileOps: { modifiedFiles: detectChangedFiles(messages, (ctx as any)?.cwd) },
     };
 
+    let fileIndex: FileIndex | undefined;
+    if (settings.fileIndex === true) {
+      compileInput.fileOverview = blocks => {
+        const result = buildFileIndex(branchEntries, blocks, messages,
+          compileInput.fileOps?.modifiedFiles ?? [], compileInput.previousSummary);
+        fileIndex = result.index;
+        return result.lines;
+      };
+    }
     const summary = compile(compileInput);
 
     const branchIds = branchEntries.map((e: any) => e.id);
@@ -781,6 +791,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
       version: 1,
       budgetPlan,
       ...(retention ? { retention } : {}),
+      ...(fileIndex ? { fileIndex } : {}),
       sections,
       sourceMessageCount: agentMessages.length,
       previousSummaryUsed: Boolean(preparation.previousSummary),
