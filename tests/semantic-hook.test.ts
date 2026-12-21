@@ -4,6 +4,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "os";
 import { join } from "path";
+import { compactionNotice } from "../src/core/compaction-status";
 import {
   PI_VCC_COMPACT_INSTRUCTION,
   registerBeforeCompactHook,
@@ -269,11 +270,11 @@ describe("semantic compaction hook integration", () => {
     const result = await mock.invoke();
     expect(result.compaction.summary).not.toContain(SEMANTIC_SUMMARY_MARKER);
     expect(mock.appended).toHaveLength(0);
-    expect(mock.notifications[0]).toEqual({
-      message: "pi-vcc: semantic compaction failed (invalid-json); using VCC-only output",
-      level: "warning",
-    });
-    expect(mock.notifications[0].message).not.toContain("SECRET");
+    expect(mock.notifications).toHaveLength(0); // No status before persistence.
+    const notice = compactionNotice([{ ...result.compaction, type: "compaction" }])!;
+    expect(notice.tone).toBe("error");
+    expect(notice.text).toContain("invalid-json no memory");
+    expect(notice.text).not.toContain("SECRET");
     expect(result.compaction.details.semanticCompaction).toMatchObject({
       status: "failed",
       failureCode: "invalid-json",
@@ -291,7 +292,7 @@ describe("semantic compaction hook integration", () => {
     expect(result.compaction.summary).toContain("[active] Decision: Use approach B");
     expect(result.compaction.summary).not.toContain("SECRET");
     expect(mock.appended).toHaveLength(0);
-    expect(mock.notifications[0].message).toContain("(invalid-json); keeping previous semantic memory");
+    expect(compactionNotice([{ ...result.compaction, type: "compaction" }])?.text).toContain("invalid-json stale");
     expect(result.compaction.details.semanticCompaction).toMatchObject({ status: "failed" });
   });
 
@@ -301,8 +302,9 @@ describe("semantic compaction hook integration", () => {
     const mock = createMock({ appendThrows: true });
     const result = await mock.invoke();
     expect(result.compaction.summary).not.toContain(SEMANTIC_SUMMARY_MARKER);
-    expect(mock.notifications[0].message).toContain("(persistence)");
-    expect(mock.notifications[0].message).not.toContain("secret");
+    const notice = compactionNotice([{ ...result.compaction, type: "compaction" }])!;
+    expect(notice.text).toContain("persistence no memory");
+    expect(notice.text).not.toContain("secret");
   });
 
   test("replaces rather than stacks the semantic suffix across compactions", async () => {
@@ -372,7 +374,7 @@ describe("E03-A hook-level integrity (empty candidate, abort, orphans)", () => {
     expect(result.compaction.details.report.semantic).toMatchObject({
       status: "failed", failureCode: "empty-candidate", memory: "stale", httpRequests: null,
     });
-    expect(mock.notifications[0].message).toContain("(empty-candidate)");
+    expect(compactionNotice([{ ...result.compaction, type: "compaction" }])?.text).toContain("empty-candidate stale");
   });
 
   test("abort during the semantic request appends no orphan candidate", async () => {

@@ -259,7 +259,7 @@ const provenSemanticSuccess = (entry: Record<string, any>): boolean => {
  * global chronological selection, no cross-fork lookup and no old-JSONL
  * rewrite. The same resolution feeds the semantic request and the stale
  * rendering, so both can never disagree about what is current. */
-function* committedCheckpoints(branchEntries: unknown[], lifecycle: boolean) {
+export function* committedCheckpoints(branchEntries: unknown[], lifecycle: boolean) {
   const byId = new Map<string, number>();
   for (const [position, entry] of branchEntries.entries()) {
     const id = (entry as { id?: unknown } | null)?.id;

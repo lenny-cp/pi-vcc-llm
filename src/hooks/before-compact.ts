@@ -25,7 +25,7 @@ import {
 import { applySummaryBudget } from "../core/summary-budget";
 import { triggerInvisibleContinue } from "../core/invisible-continue";
 import { isProactiveTriggerActive } from "./proactive-threshold";
-import { countPiVccCompactionsFromSession, ordinalSuffix } from "../core/compaction-count";
+import { compactionNotice } from "../core/compaction-status";
 import type { PiVccCompactionDetails } from "../details";
 import {
   SEMANTIC_MEMORY_CUSTOM_TYPE,
@@ -39,25 +39,11 @@ import {
 
 export const PI_VCC_COMPACT_INSTRUCTION = "__pi_vcc__";
 
-interface CompactionStats {
-  summarized: number;
-  kept: number;
-  keptTokensEst: number;
-}
-
-let lastStats: CompactionStats | null = null;
-let lastCompactWasPiVcc = false;
 let lastCompactWasCodexRecovery = false;
 let lastCompactWasProactive = false;
 let lastCompactHandledByVcc = false;
 let lastCompactDeferredToFabric = false;
 let hasNotifiedFabricDeferral = false;
-export const getLastCompactionStats = () => lastStats;
-
-const formatTokens = (n: number): string => {
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
-  return String(n);
-};
 
 /**
  * Compute the entry-ID range for summarized messages.
@@ -554,6 +540,7 @@ export function shouldTriggerResumeForCompaction(
 
 export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
   pi.on("session_before_compact", (event, ctx) => {
+    const started = performance.now();
     // pi-fabric may run before pi-vcc and mark the shared event after claiming it.
     if ((event as any)._fabricCompaction === true) return;
 
@@ -600,7 +587,6 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
       if (!isPiVccHandled && !settings.overrideDefaultCompaction) return;
       if (isCodexContextOverflowCompaction) clearCodexContextOverflowPending();
 
-      lastCompactWasPiVcc = false;
       lastCompactWasCodexRecovery =
         isCodexOutputLimitCompaction || isCodexContextOverflowCompaction;
       lastCompactWasProactive = isProactiveTriggerActive();
@@ -728,7 +714,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
     const keptEntries = keptIdx >= 0
       ? (branchEntries as any[]).slice(keptIdx).filter((e: any) => e.type === "message")
       : [];
-    lastStats = {
+    const lastStats = {
       summarized: agentMessages.length,
       kept: keptEntries.length,
       keptTokensEst: sumTokens(keptEntries),
@@ -805,7 +791,6 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
       keptTokensEst: lastStats?.keptTokensEst || undefined,
     };
 
-    lastCompactWasPiVcc = isPiVcc;
     lastCompactWasCodexRecovery =
       isCodexOutputLimitCompaction || isCodexContextOverflowCompaction;
     lastCompactWasProactive = isProactiveTriggerActive();
@@ -848,6 +833,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
         summary: finalSummary,
         details: {
           ...details,
+          preparationMs: Math.round(performance.now() - started),
           ...(lifecycle ? { lifecycle } : {}),
           ...(semanticCompaction ? { semanticCompaction } : {}),
           report: buildCompactionReport({
@@ -968,12 +954,6 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
       let previous = renderPreviousSemanticMemory(branchEntries as any[], settings.semanticCompaction.lifecycle);
       const age = details.updatePlan?.ageBefore;
       if (previous && age != null) previous += "\n\nLast fresh memory: " + (age + 1) + " VCC cuts ago.";
-      try {
-        ctx?.ui?.notify?.(
-          `pi-vcc: semantic compaction failed (${failureCode}); ${previous ? "keeping previous semantic memory" : "using VCC-only output"}`,
-          "warning",
-        );
-      } catch {}
       const composed = composeSummary(previous || null);
       return finish(composed.finalSummary, {
         status: "failed",
@@ -1010,24 +990,24 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
     lastCompactWasProactive = false;
     lastCompactDeferredToFabric = false;
 
-    // Fire success toast for pi-vcc's /compact path only (delayed to let UI
-    // settle). /pi-vcc has its own callback, and pi-fabric owns delegated UI.
-    if (!lastCompactWasPiVcc && !wasDeferredToFabric) {
-      const stats = lastStats;
-      const count = countPiVccCompactionsFromSession(ctx?.sessionManager as any);
-      const compactionLabel = count > 0
-        ? ` (${count}${ordinalSuffix(count)} compaction)`
-        : "";
-      if (stats) {
-        setTimeout(() => {
-          try {
-            ctx?.ui?.notify?.(
-              `pi-vcc: ${stats.summarized} source entries processed; tail kept ${stats.kept} (~${formatTokens(stats.keptTokensEst)} tok).${compactionLabel}`,
-              "info",
-            );
-          } catch {}
-        }, 500);
-      }
+    // Both /pi-vcc and native cuts reach this post-commit event. Pi may
+    // identify an older entry by matching identical summary text.
+    if (!wasDeferredToFabric) {
+      try {
+        const branch = ctx.sessionManager.getBranch();
+        const cut = branch.findLast(e => e.type === "compaction");
+        if ((cut?.details as PiVccCompactionDetails | undefined)?.compactor === "pi-vcc") {
+          const notice = compactionNotice(branch, ctx.ui.theme);
+          if (notice) setTimeout(() => {
+            try {
+              // Pi prefixes warning/error notifications, which would shift only
+              // the first line. In the TUI the theme already carries the tone.
+              const level = !ctx.ui.theme && (notice.tone === "error" || notice.tone === "warning") ? notice.tone : "info";
+              ctx.ui.notify(notice.text, level);
+            } catch { /* The UI may have closed. */ }
+          }, 500);
+        }
+      } catch { /* Presentation must not interfere with turn recovery. */ }
     }
 
     // Determine if the agent needs to continue after compaction.

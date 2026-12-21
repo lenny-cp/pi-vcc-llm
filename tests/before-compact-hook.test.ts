@@ -92,6 +92,27 @@ const msg = (id: string, role: "user" | "assistant" | "toolResult", content = "x
 });
 const comp = (id: string, firstKeptEntryId?: string) => ({ id, type: "compaction", firstKeptEntryId });
 
+test("manual and native paths each notify once after the cut has been persisted", async () => {
+  setConfig({ overrideDefaultCompaction: true, semanticCompaction: { enabled: false } });
+  const { pi, invoke, emit, notifyCalls } = createMockPi();
+  registerBeforeCompactHook(pi);
+  const entries = [msg("a", "user"), msg("b", "assistant"), msg("c", "user"), msg("d", "assistant")];
+  for (const instruction of [undefined, PI_VCC_COMPACT_INSTRUCTION]) {
+    const result = await invoke(makeEvent(entries, instruction));
+    const saved = { type: "compaction", ...result.compaction };
+    expect(saved.details.preparationMs).toBeGreaterThanOrEqual(0);
+    const ctx = { sessionManager: { getBranch: () => [...entries, saved], getEntries: () => entries },
+      isIdle: () => true, ui: { notify: (msg: string, level: string) => notifyCalls.push({ msg, level }) } };
+    emit("session_compact", { compactionEntry: saved, reason: "manual", willRetry: false }, ctx);
+  }
+  await new Promise(resolve => setTimeout(resolve, 600));
+  expect(notifyCalls).toHaveLength(2);
+  for (const call of notifyCalls) {
+    expect(call.msg).toContain("deterministic");
+    expect(call.msg.split("\n")).toHaveLength(2);
+  }
+});
+
 describe("registerBeforeCompactHook: cancel paths", () => {
   beforeEach(() => {
     if (existsSync(DEBUG_PATH)) unlinkSync(DEBUG_PATH);

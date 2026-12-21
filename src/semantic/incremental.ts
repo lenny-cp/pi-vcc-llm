@@ -77,6 +77,7 @@ export function updatePlan(branch: unknown[], lastGood: number, hasLifecycle: bo
     reason: delta ? "continuation" : periodic ? "periodic" : hasLifecycle ? "reconcile" : "baseline",
     ageBefore: lastGood < 0 ? null : since.length,
     repeatedFailure: repeated,
+    reducedInput: reduced && settings.maxInputChars > 1000,
     inputChars: reduced ? Math.min(settings.maxInputChars, Math.max(1000, Math.floor(settings.maxInputChars / 2))) : settings.maxInputChars,
     outputTokens: delta && nano && code !== "truncated" ? Math.min(1600, settings.maxOutputTokens) : settings.maxOutputTokens,
   };

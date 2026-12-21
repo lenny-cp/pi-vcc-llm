@@ -125,6 +125,16 @@ export function buildFileIndex(branch: unknown[], blocks: NormalizedBlock[], mes
   return { index, lines };
 }
 
+export function indexedFileCount(branch: unknown[]): number | null {
+  const indexes = priorIndexes(branch);
+  if (!indexes.length) return null;
+  const paths = new Set<string>();
+  for (const index of indexes) {
+    for (const event of index.events) if (typeof event?.path === "string") paths.add(event.path);
+  }
+  return paths.size;
+}
+
 export function recallFiles(branch: unknown[], request: string) {
   const [, pageText, ...filter] = request.split(":");
   const page = Number(pageText ?? 1);

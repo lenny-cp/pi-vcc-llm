@@ -1,6 +1,6 @@
 # LIM / VCC development roadmap
 
-Status (2026-12-21): E04 A–H installed for a dev-work-v5 field trial. Formal acceptance remains open.
+Status (2026-12-21): E04 A–I installed for a dev-work-v5 field trial. Formal acceptance remains open.
 
 ## Source of truth
 
@@ -20,6 +20,7 @@ Status (2026-12-21): E04 A–H installed for a dev-work-v5 field trial. Formal a
 | Evaluation kit v0.2 | Preview contract and memory readers applied to real sessions | Resolve incomplete lineage coverage, annotate task boundaries and review memory quality |
 | E04 context lifecycle manager | [P0](lim-e04-p0.md) at 1544a2d, [D and E](lim-e04-recall-retention.md) at 8668ee6 and 8df9bf3 enabled in dev5 | Confirm consecutive fresh checkpoints, source quality, scoped instructions, cache reports and retention under natural workload |
 | E04 long sessions | [F, G and H](lim-e04-long-sessions.md) enabled at 7880689 | Compare full and delta failures, output usage coverage, historical task recall and file budget pressure |
+| E04-I compaction status | Shared post-commit notification and [active branch statistics](lim-e04-long-sessions.md#e04-i--compaction-status) | Verify timing coverage, warning visibility and retry reporting in regular use |
 | E05 controlled benchmark | Planned | Matched tasks/model/quant/engine/profile, multiple trials, independent oracle and failure accounting |
 
 ## Ownership and integration

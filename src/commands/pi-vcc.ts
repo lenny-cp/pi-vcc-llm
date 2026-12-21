@@ -1,33 +1,21 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { getLastCompactionStats, PI_VCC_COMPACT_INSTRUCTION } from "../hooks/before-compact";
-import { countPiVccCompactionsFromSession, ordinalSuffix } from "../core/compaction-count";
-
-const formatTokens = (n: number): string => {
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
-  return String(n);
-};
+import { PI_VCC_COMPACT_INSTRUCTION } from "../hooks/before-compact";
+import { sessionStatistics } from "../core/compaction-status";
+import { loadSettings } from "../core/settings";
 
 export const registerPiVccCommand = (pi: ExtensionAPI) => {
+  pi.registerCommand("pi-vcc-status", {
+    description: "Show VCC statistics, memory health and next update for the active branch",
+    handler: async (_args, ctx) => {
+      const branch = ctx.sessionManager.getBranch();
+      ctx.ui.notify(sessionStatistics(branch, loadSettings().semanticCompaction, ctx.model?.id, ctx.ui.theme), "info");
+    },
+  });
   pi.registerCommand("pi-vcc", {
     description: "Compact conversation with pi-vcc structured summary",
     handler: async (_args, ctx) => {
       ctx.compact({
         customInstructions: PI_VCC_COMPACT_INSTRUCTION,
-        onComplete: () => {
-          const stats = getLastCompactionStats();
-          const count = countPiVccCompactionsFromSession(ctx.sessionManager);
-          const compactionLabel = count > 0
-            ? ` (${count}${ordinalSuffix(count)} compaction)`
-            : "";
-          if (stats) {
-            ctx.ui.notify(
-              `pi-vcc: ${stats.summarized} source entries processed; tail kept ${stats.kept} (~${formatTokens(stats.keptTokensEst)} tok).${compactionLabel}`,
-              "info",
-            );
-          } else {
-            ctx.ui.notify(`Compacted with pi-vcc${compactionLabel}`, "info");
-          }
-        },
         onError: (err) => {
           if (err.message === "Compaction cancelled" || err.message === "Already compacted") {
             ctx.ui.notify("Nothing to compact", "warning");

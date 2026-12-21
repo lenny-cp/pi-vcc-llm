@@ -21,6 +21,8 @@ export interface PiVccCompactionDetails {
   lifecycle?: Lifecycle;
   fileIndex?: FileIndex;
   updatePlan?: UpdatePlan;
+  /** Total VCC preparation time including semantic attempts, before Pi persists the cut. */
+  preparationMs?: number;
   /** Content-free prepared outcome. The containing session entry proves persistence. */
   report?: CompactionReportV1;
   /** ISO-8601 timestamp of when this compaction ran */

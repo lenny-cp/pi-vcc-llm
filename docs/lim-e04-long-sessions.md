@@ -2,6 +2,14 @@
 
 The installed runtime at 7880689 includes G (b943f91), F (64cba63) and H (7880689). Existing Pi processes load the package with `/reload`. The user profile enables `fileIndex` and both `semanticCompaction.lifecycle` and `semanticCompaction.incremental`. These settings default to off. The prior config is backed up in the guest. The update preserves the model and inference service.
 
+## E04-I — Compaction status
+
+The two-line notification for native cuts and `/pi-vcc` uses the latest persisted VCC checkpoint on the active branch. The first line shows the branch count, summarized entries, retained entries and estimated tokens, VCC preparation time and unique indexed paths. The second shows the update mode, memory outcome, known semantic completion tokens including retries, and summary size in UTF-16 units. Additional flags identify retries, reduced input and cold-prefix retention. The active theme supplies success, accent, warning and error colors.
+
+An older memory, a retry or at least 90% of the summary budget triggers a warning. A missing memory after failure, consecutive failures or an infeasible budget takes priority as an error. Disabled semantics use the accent color. The VCC cut can still succeed when semantic memory fails.
+
+`/pi-vcc-status` reads the active branch without adding to the conversation or running inference. Full and delta counts require an explicit plan. The fresh percentage covers classified semantic outcomes only. Unknown usage stays separate from known token sums. Duration includes VCC processing and semantic attempts through preparation of the result. It excludes Pi persistence and rendering. Only timed checkpoints enter the average and total. Optional next-request usage includes new input and cache counters, so it cannot establish exact post-cut size. The next mode is a prediction from the current model, config and committed state.
+
 ## Recall
 
 | Pi command | What to expect |
