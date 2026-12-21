@@ -66,10 +66,14 @@ describe("OpenAI-compatible semantic client", () => {
     ]);
   });
 
-  test("disables Qwen4 reasoning without changing other models", async () => {
+  test("bounds Mistral Nano reasoning and preserves Qwen4 and other model behavior", async () => {
     for (const [model, disableThinking, expectedEffort] of [
       ["qwen4-35b-a3b", true, "off"],
       ["qwen4-35b-a3b", false, undefined],
+      ["Mistral-5-Nano-Preview MXFP4", true, "none"],
+      ["mistral-5-nano-preview-mxfp4", true, "none"],
+      ["Mistral-5-Nano-Preview MXFP4", false, undefined],
+      ["mistral-5-small", true, undefined],
       ["other-model", true, undefined],
       ["other-model", false, undefined],
     ] as const) {
@@ -86,6 +90,8 @@ describe("OpenAI-compatible semantic client", () => {
         },
       });
       expect(body.reasoning_effort).toBe(expectedEffort);
+      expect(body.reasoning_budget_tokens).toBe(expectedEffort === "none" ? 200 : undefined);
+      expect(body.max_tokens).toBe(1600);
       expect(body.chat_template_kwargs).toEqual(
         disableThinking ? { enable_thinking: false } : undefined,
       );

@@ -205,6 +205,9 @@ export const requestSemanticCompletion = async (options: {
   try {
     const model = options.model ?? options.settings.model;
     const isQwen4 = model?.toLowerCase().startsWith("qwen4-") ?? false;
+    // Basalt's Mistral 5 Nano always reasons, even at effort "none" (low).
+    // Reserve most of the existing completion allowance for the JSON payload.
+    const isMistralNano = /^mistral[- ]5[- ]nano(?:[- ]|$)/i.test(model ?? "");
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (options.settings.apiKey) {
       headers.authorization = `Bearer ${options.settings.apiKey}`;
@@ -233,6 +236,10 @@ export const requestSemanticCompletion = async (options: {
             ? {
                 chat_template_kwargs: { enable_thinking: false },
                 ...(isQwen4 ? { reasoning_effort: "off" } : {}),
+                ...(isMistralNano ? {
+                  reasoning_effort: "none",
+                  reasoning_budget_tokens: Math.max(1, Math.min(256, Math.floor(options.settings.maxOutputTokens / 8))),
+                } : {}),
               }
             : {}),
           ...(options.jsonSchema
