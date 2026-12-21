@@ -2,6 +2,7 @@ import type { ContextBudgetPlan } from "./core/context-budget";
 import type { planRetention } from "./core/adaptive-retention";
 import type { Lifecycle } from "./semantic/lifecycle";
 import type { FileIndex } from "./core/file-index";
+import type { UpdatePlan } from "./semantic/incremental";
 import type { CompactionReportV1 } from "./core/compaction-report";
 
 export interface PiVccCompactionDetails {
@@ -19,6 +20,7 @@ export interface PiVccCompactionDetails {
   retention?: ReturnType<typeof planRetention>;
   lifecycle?: Lifecycle;
   fileIndex?: FileIndex;
+  updatePlan?: UpdatePlan;
   /** Content-free prepared outcome. The containing session entry proves persistence. */
   report?: CompactionReportV1;
   /** ISO-8601 timestamp of when this compaction ran */

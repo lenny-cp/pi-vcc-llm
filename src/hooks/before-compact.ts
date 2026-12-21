@@ -917,6 +917,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
       return runSemanticCompaction({
         settings: { ...settings.semanticCompaction, endpoint },
         model: semanticModel,
+        onPlan: plan => { details.updatePlan = plan; },
         branchEntries: branchEntries as any[],
         sources: semanticSources,
         signal: (event as any).signal,
@@ -964,7 +965,9 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
         : attempts.length === 0
           ? "no-candidate" as const
           : "rejected" as const;
-      const previous = renderPreviousSemanticMemory(branchEntries as any[], settings.semanticCompaction.lifecycle);
+      let previous = renderPreviousSemanticMemory(branchEntries as any[], settings.semanticCompaction.lifecycle);
+      const age = details.updatePlan?.ageBefore;
+      if (previous && age != null) previous += "\n\nLast fresh memory: " + (age + 1) + " VCC cuts ago.";
       try {
         ctx?.ui?.notify?.(
           `pi-vcc: semantic compaction failed (${failureCode}); ${previous ? "keeping previous semantic memory" : "using VCC-only output"}`,

@@ -130,6 +130,7 @@ export interface SemanticCompactionSettings {
   disableThinking: boolean;
   /** Experimental E04 lifecycle and checkpoint source index. */
   lifecycle?: boolean;
+  incremental?: boolean;
   includeToolMetadata: boolean;
   /**
    * Character budget for the session's assistant thinking blocks in the
@@ -269,6 +270,7 @@ const normalizeSemanticCompactionSettings = (
     }),
     disableThinking: candidate.disableThinking !== false,
     ...(candidate.lifecycle === true ? { lifecycle: true } : {}),
+    ...(candidate.lifecycle === true && candidate.incremental === true ? { incremental: true } : {}),
     includeToolMetadata: candidate.includeToolMetadata !== false,
     maxThinkingChars: finiteNumber(candidate.maxThinkingChars, defaults.maxThinkingChars, {
       min: 0,

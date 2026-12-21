@@ -41,7 +41,7 @@ export type Lifecycle = Active & {
   expired: string[];
 };
 
-const categories = ["goals", "findings", "decisions", "preferences", "openQuestions", "blockers", "rejectedApproaches"] as const;
+export const categories = ["goals", "findings", "decisions", "preferences", "openQuestions", "blockers", "rejectedApproaches"] as const;
 type Category = typeof categories[number];
 type Item = SemanticMemory[Category][number];
 const clean = (s: string) => s.replace(/\s+/g, " ").trim();

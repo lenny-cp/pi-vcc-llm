@@ -3,6 +3,7 @@ import { Check } from "typebox/value";
 import { recallFiles } from "../core/file-index";
 import { clip } from "../core/content";
 import { sanitize } from "../core/sanitize";
+import { DeltaResponse, deltaPrompt, mergeDelta, updatePlan, type UpdatePlan } from "./incremental";
 import {
   advanceLifecycle, assignIdentities, constraintLines, LifecycleResponse, lifecyclePrompt, readActive, recallSources,
   type Lifecycle,
@@ -315,7 +316,9 @@ export function recallCheckpointSources(branch: unknown[], key: string): string 
         ...m.blockers.map(x => x.text)].filter(Boolean);
       const session = [...constraintLines(cp.active), ...m.decisions.map(x => x.status + " " + x.decision),
         ...m.findings.map(x => x.text), ...m.rejectedApproaches.map(x => x.approach), ...m.preferences.map(x => x.text)];
-      if (mode === "memory") return clip(sanitize("Latest successful snapshot " + cp.id +
+      const age = branch.slice(cp.index + 1).filter(e => (e as any)?.type === "compaction" &&
+        (e as any).details?.compactor === "pi-vcc").length;
+      if (mode === "memory") return clip(sanitize("Latest successful snapshot " + cp.id + " (" + age + " VCC cuts ago)" +
         "\nWorking memory\n" + working.join("\n") + "\nSession memory\n" + session.join("\n")), 5000);
       if (mode === "at") return clip(sanitize(renderSemanticMemory(m, true, constraintLines(cp.active))), 6000);
       const lines = [...working, ...session, ...m.decisions.map(x => x.rationale ?? ""),
@@ -461,6 +464,7 @@ export const runSemanticCompaction = async (options: {
   model?: string;
   branchEntries: unknown[];
   sources: SemanticMessageSource[];
+  onPlan?: (plan: UpdatePlan) => void;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
   now?: () => string;
@@ -476,16 +480,39 @@ export const runSemanticCompaction = async (options: {
   const settings = options.settings;
   const enabled = settings.lifecycle === true;
   const checkpoint = resolveCheckpoint(options.branchEntries, enabled);
+  const plan = enabled && settings.incremental === true
+    ? updatePlan(options.branchEntries, checkpoint?.index ?? -1, !!checkpoint?.active, settings, options.model)
+    : undefined;
+  if (plan) options.onPlan?.(plan);
+  const delta = plan?.mode === "delta";
   const previous = withoutClosedItems(checkpoint?.memory ?? emptySemanticMemory(now()));
   const previousJson = JSON.stringify(enabled ? { ...previous, lifecycle: checkpoint?.active } : previous);
   let input: ReturnType<typeof buildSemanticInput>;
   try {
+    let sources = options.sources;
+    if (checkpoint && plan) {
+      // Include turns missed during failed passes, even if a later cut removed
+      // them from the live tail. Reconciliation also revisits earlier evidence.
+      let start = checkpoint.index + 1;
+      if (!delta) {
+        let remaining = 5;
+        while (start > 0) {
+          const entry = options.branchEntries[--start] as { type?: string } | null;
+          if (entry?.type === "compaction" && --remaining === 0) break;
+        }
+      }
+      const interval = options.branchEntries.slice(start).flatMap(value => {
+        const e = value as { type?: string; id?: string; message?: SemanticMessageSource["message"] };
+        return e?.type === "message" && e.id && e.message ? [{ entryId: e.id, message: e.message }] : [];
+      });
+      if (interval.length) sources = interval;
+    }
     input = buildSemanticInput({
-      sources: options.sources,
+      sources,
       includeToolMetadata: settings.includeToolMetadata,
       maxThinkingChars: settings.maxThinkingChars,
       maxToolOutputChars: settings.maxToolOutputChars,
-      maxInputChars: settings.maxInputChars,
+      maxInputChars: plan?.inputChars ?? settings.maxInputChars,
       previousMemoryJson: previousJson,
     });
   } catch {
@@ -518,9 +545,16 @@ export const runSemanticCompaction = async (options: {
     ...input.entries.map(entry => entry.entryId),
   ].filter((id): id is string => typeof id === "string" && id.length > 0));
   if (enabled) prompts.system += lifecyclePrompt;
+  if (delta) prompts.system += deltaPrompt;
+  else if (plan && checkpoint) {
+    const newIds = new Set(options.branchEntries.slice(checkpoint.index + 1).map(e => (e as any)?.id));
+    const users = input.entries.filter(e => e.role === "user" && e.entryId && newIds.has(e.entryId));
+    prompts.system += "\nReconcile the complete active memory with the supplied history. Only these new user entry IDs can change constraints or start tasks: " +
+      JSON.stringify(users.slice(-32).map(e => e.entryId));
+  }
   const jsonSchema = {
-    name: "pi_vcc_semantic_memory",
-    schema: (enabled ? LifecycleResponse : SemanticMemorySchema) as unknown as Record<string, unknown>,
+    name: delta ? "pi_vcc_memory_delta" : "pi_vcc_semantic_memory",
+    schema: (delta ? DeltaResponse : enabled ? LifecycleResponse : SemanticMemorySchema) as unknown as Record<string, unknown>,
   };
   const attempts: SemanticAttemptV1[] = [];
   const cleanup = () => {
@@ -551,7 +585,7 @@ export const runSemanticCompaction = async (options: {
       let observedHttpStatus: number | null = null;
       try {
         const result = await requestSemanticCompletion({
-          settings: { ...settings, timeoutMs: remainingMs() },
+          settings: { ...settings, maxOutputTokens: plan?.outputTokens ?? settings.maxOutputTokens, timeoutMs: remainingMs() },
           model: options.model,
           prompts,
           jsonSchema,
@@ -612,7 +646,8 @@ export const runSemanticCompaction = async (options: {
       // Recorded even when the repair succeeds, so what the model got wrong stays visible.
       // E04 changes must survive intact. Repairing a malformed delta could release
       // the wrong constraint or turn a clipped quote into a different instruction.
-      const response = enabled && Check(LifecycleResponse, decoded) ? decoded : undefined;
+      const response = delta ? mergeDelta(previous, decoded)
+        : enabled && Check(LifecycleResponse, decoded) ? decoded : undefined;
       const schemaIssue = enabled ? undefined : firstSchemaIssue(decoded);
       const repaired = schemaIssue ? repairSemanticMemory(decoded, now()) : decoded;
       const parsed = enabled ? response : parseSemanticMemory(repaired);
