@@ -125,6 +125,8 @@ export interface SemanticCompactionSettings {
   temperature: number;
   /** Ask compatible local chat templates to skip hidden reasoning for this structured task. */
   disableThinking: boolean;
+  /** Experimental E04 lifecycle and checkpoint source index. */
+  lifecycle?: boolean;
   includeToolMetadata: boolean;
   /**
    * Character budget for the session's assistant thinking blocks in the
@@ -263,6 +265,7 @@ const normalizeSemanticCompactionSettings = (
       max: 2,
     }),
     disableThinking: candidate.disableThinking !== false,
+    ...(candidate.lifecycle === true ? { lifecycle: true } : {}),
     includeToolMetadata: candidate.includeToolMetadata !== false,
     maxThinkingChars: finiteNumber(candidate.maxThinkingChars, defaults.maxThinkingChars, {
       min: 0,

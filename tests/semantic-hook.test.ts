@@ -155,6 +155,22 @@ const semanticResponse = {
 };
 
 describe("semantic compaction hook integration", () => {
+  test("E04 persists the lifecycle beside the report and keeps the v1 memory parent", async () => {
+    writeConfig({ enabled: true, lifecycle: true });
+    respond = reply(JSON.stringify({ ...semanticResponse, changes: {
+      add: [{ scope: "task", text: "Use approach B.", entryId: "u2" }], release: [],
+    } }));
+    const mock = createMock();
+    const { compaction } = await mock.invoke();
+    expect(compaction.details.lifecycle.constraints[0].entryId).toBe("u2");
+    expect(compaction.details.report.semantic.memory).toBe("fresh");
+    expect(compaction.summary).toContain("[task, user u2] Use approach B.");
+    expect(mock.appended).toHaveLength(1);
+    expect(mock.appended[0].customType).toBe(SEMANTIC_MEMORY_CUSTOM_TYPE);
+    expect(mock.appended[0].data).not.toHaveProperty("changes");
+    expect(mock.appended[0].data).not.toHaveProperty("lifecycle");
+  });
+
   test("disabled mode stays synchronous and performs no semantic side effects", () => {
     writeConfig({ enabled: false });
     respond = reply("must not run");

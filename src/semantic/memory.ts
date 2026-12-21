@@ -1,4 +1,9 @@
 import type { SemanticCompactionSettings } from "../core/settings";
+import { Check } from "typebox/value";
+import {
+  advanceLifecycle, assignIdentities, constraintLines, LifecycleResponse, lifecyclePrompt, readActive,
+  type Lifecycle,
+} from "./lifecycle";
 import type { SemanticAttemptV1 } from "../core/compaction-report";
 import {
   SemanticClientError,
@@ -250,7 +255,7 @@ const provenSemanticSuccess = (entry: Record<string, any>): boolean => {
  * global chronological selection, no cross-fork lookup and no old-JSONL
  * rewrite. The same resolution feeds the semantic request and the stale
  * rendering, so both can never disagree about what is current. */
-export const resolveLastKnownGoodMemory = (branchEntries: unknown[]): SemanticMemory | null => {
+const resolveCheckpoint = (branchEntries: unknown[], lifecycle: boolean) => {
   const byId = new Map<string, unknown>();
   for (const entry of branchEntries) {
     const id = (entry as { id?: unknown } | null)?.id;
@@ -265,15 +270,21 @@ export const resolveLastKnownGoodMemory = (branchEntries: unknown[]): SemanticMe
     if (parent?.type !== "custom" || parent.customType !== SEMANTIC_MEMORY_CUSTOM_TYPE) continue;
     const memory = parseStoredMemoryEntry(parent.data);
     if (!memory || !hasSemanticContent(memory)) continue;
-    return memory;
+    const active = lifecycle && entry.details.lifecycle !== undefined
+      ? readActive(entry.details.lifecycle, branchEntries.slice(0, index)) : undefined;
+    if (lifecycle && entry.details.lifecycle !== undefined && !active) continue;
+    return { memory, active, index };
   }
   return null;
 };
 
+export const resolveLastKnownGoodMemory = (branchEntries: unknown[]): SemanticMemory | null =>
+  resolveCheckpoint(branchEntries, false)?.memory ?? null;
+
 const section = (heading: string, lines: string[]): string =>
   lines.length ? `## ${heading}\n${lines.join("\n")}` : "";
 
-const renderSemanticMemory = (memory: SemanticMemory, stale = false): string => {
+const renderSemanticMemory = (memory: SemanticMemory, stale = false, constraints: string[] = []): string => {
   const operationalState = memory.currentState
     ? [
         `- Current state: ${memory.currentState.summary}`,
@@ -287,6 +298,7 @@ const renderSemanticMemory = (memory: SemanticMemory, stale = false): string => 
     : [];
   const sections = [
     section("Operational State", operationalState),
+    section("User Constraints", constraints),
     section("Current Goals", memory.goals.map((item) => `- [${item.status}] ${item.text}`)),
     section("Key Findings", memory.findings.map((item) => `- ${item.text}`)),
     section("Active Decisions", memory.decisions.flatMap((item) => [
@@ -312,9 +324,9 @@ const renderSemanticMemory = (memory: SemanticMemory, stale = false): string => 
  * Resolves through the same active-ancestry Last-Known-Good gate as the
  * semantic request (E03-A2/A3), so an orphan or failed candidate is never
  * rendered as if it were current. */
-export const renderPreviousSemanticMemory = (branchEntries: unknown[]): string => {
-  const previous = resolveLastKnownGoodMemory(branchEntries);
-  return previous ? renderSemanticMemory(withoutClosedItems(previous), true) : "";
+export const renderPreviousSemanticMemory = (branchEntries: unknown[], lifecycle = false): string => {
+  const previous = resolveCheckpoint(branchEntries, lifecycle);
+  return previous ? renderSemanticMemory(withoutClosedItems(previous.memory), true, constraintLines(previous.active)) : "";
 };
 
 export const stripSemanticSummary = (summary: string | undefined): string | undefined => {
@@ -402,6 +414,7 @@ export const runSemanticCompaction = async (options: {
   now?: () => string;
 }): Promise<{
   memory: SemanticMemory;
+  lifecycle?: Lifecycle;
   rendered: string;
   schemaIssue?: string;
   /** Every dispatched attempt, in order (E03-C2). */
@@ -409,10 +422,10 @@ export const runSemanticCompaction = async (options: {
 }> => {
   const now = options.now ?? (() => new Date().toISOString());
   const settings = options.settings;
-  const previous = withoutClosedItems(
-    resolveLastKnownGoodMemory(options.branchEntries) ?? emptySemanticMemory(now()),
-  );
-  const previousJson = JSON.stringify(previous);
+  const enabled = settings.lifecycle === true;
+  const checkpoint = resolveCheckpoint(options.branchEntries, enabled);
+  const previous = withoutClosedItems(checkpoint?.memory ?? emptySemanticMemory(now()));
+  const previousJson = JSON.stringify(enabled ? { ...previous, lifecycle: checkpoint?.active } : previous);
   let input: ReturnType<typeof buildSemanticInput>;
   try {
     input = buildSemanticInput({
@@ -445,9 +458,17 @@ export const runSemanticCompaction = async (options: {
   else options.signal?.addEventListener("abort", abortFromParent, { once: true });
 
   const prompts = buildSemanticPrompts(previousJson, input.text);
+  const knownIds = new Set([
+    ...options.branchEntries.flatMap(entry => {
+      const candidate = entry as { type?: unknown; id?: unknown } | null;
+      return candidate?.type === "message" ? [candidate.id] : [];
+    }),
+    ...input.entries.map(entry => entry.entryId),
+  ].filter((id): id is string => typeof id === "string" && id.length > 0));
+  if (enabled) prompts.system += lifecyclePrompt;
   const jsonSchema = {
     name: "pi_vcc_semantic_memory",
-    schema: SemanticMemorySchema as unknown as Record<string, unknown>,
+    schema: (enabled ? LifecycleResponse : SemanticMemorySchema) as unknown as Record<string, unknown>,
   };
   const attempts: SemanticAttemptV1[] = [];
   const cleanup = () => {
@@ -537,10 +558,19 @@ export const runSemanticCompaction = async (options: {
         break;
       }
       // Recorded even when the repair succeeds, so what the model got wrong stays visible.
-      const schemaIssue = firstSchemaIssue(decoded);
+      // E04 changes must survive intact. Repairing a malformed delta could release
+      // the wrong constraint or turn a clipped quote into a different instruction.
+      const response = enabled && Check(LifecycleResponse, decoded) ? decoded : undefined;
+      const schemaIssue = enabled ? undefined : firstSchemaIssue(decoded);
       const repaired = schemaIssue ? repairSemanticMemory(decoded, now()) : decoded;
-      const parsed = parseSemanticMemory(repaired);
-      if (!parsed) {
+      const parsed = enabled ? response : parseSemanticMemory(repaired);
+      const normalized = parsed && (!enabled || assignIdentities(parsed))
+        ? normalizeSemanticMemory(parsed, now(), knownIds) : undefined;
+      const lifecycle = normalized && response ? advanceLifecycle(
+        normalized, previous, checkpoint?.active, response.changes,
+        options.branchEntries, checkpoint?.index ?? -1, input,
+      ) : undefined;
+      if (!normalized || (enabled && !lifecycle)) {
         recordAttempt({
           durationMs: elapsed(),
           outcome: "candidate-rejected",
@@ -548,27 +578,14 @@ export const runSemanticCompaction = async (options: {
           httpStatus: observedHttpStatus,
           providerErrorCode: null,
           finishReason,
-          schemaRepair: true,
+          schemaRepair: !enabled,
           usage,
         });
-        terminal = new SemanticCompactionError("schema-validation", firstSchemaIssue(repaired));
+        terminal = new SemanticCompactionError("schema-validation", enabled ? undefined : firstSchemaIssue(repaired));
         if (mayRetry()) continue;
         break;
       }
-      // Evidence must point to messages, not arbitrary session metadata,
-      // compaction checkpoints or the semantic-memory record itself. The hook
-      // supplies the active branch and its messages; standalone callers can also
-      // supply explicit message sources. Membership is not semantic entailment.
-      const knownIds = new Set(
-        [
-          ...options.branchEntries.flatMap((entry) => {
-            const candidate = entry as { type?: unknown; id?: unknown } | null;
-            return candidate?.type === "message" ? [candidate.id] : [];
-          }),
-          ...input.entries.map((entry) => entry.entryId),
-        ].filter((id): id is string => typeof id === "string" && id.length > 0),
-      );
-      const memory = normalizeSemanticMemory(parsed, now(), knownIds);
+      const memory = normalized;
       // E03-A1: the structural content gate runs after decode, schema
       // validation/repair, normalization and evidence filtering, and before any
       // memory append. A schema-valid empty object repaired to empty memory is a
@@ -589,7 +606,7 @@ export const runSemanticCompaction = async (options: {
         if (mayRetry()) continue;
         break;
       }
-      const rendered = renderSemanticMemory(memory);
+      const rendered = renderSemanticMemory(memory, false, constraintLines(lifecycle));
       if (!rendered.trim()) {
         // Unrenderable is not in the B3 retry set: terminal.
         recordAttempt({
@@ -644,6 +661,7 @@ export const runSemanticCompaction = async (options: {
       cleanup();
       return {
         memory,
+        ...(lifecycle ? { lifecycle } : {}),
         rendered,
         ...(schemaIssue ? { schemaIssue } : {}),
         attempts,

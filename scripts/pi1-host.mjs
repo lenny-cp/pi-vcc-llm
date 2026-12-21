@@ -340,9 +340,9 @@ export default function () {
         semanticServer.listen(0, '127.0.0.1', ok);
       });
       const endpoint = 'http://127.0.0.1:' + semanticServer.address().port + '/v1/chat/completions';
-      const semanticConfig = (enabled, maxAttempts) => writeFileSync(vccConfigPath, JSON.stringify({
+      const semanticConfig = (enabled, maxAttempts, lifecycle = false) => writeFileSync(vccConfigPath, JSON.stringify({
         overrideDefaultCompaction: true, debug: false,
-        semanticCompaction: { enabled, endpoint, timeoutMs: 2000, maxOutputTokens: 512,
+        semanticCompaction: { enabled, endpoint, lifecycle, timeoutMs: 2000, maxOutputTokens: 512,
           ...(maxAttempts ? { maxAttempts } : {}) },
       }));
       semanticConfig(true);
@@ -762,6 +762,39 @@ export default function () {
         'disabled mode makes no semantic request (success, truncated, empty-candidate, abort, recovery, retry x2, terminal-error, retry-exhausted x2)');
       console.log(JSON.stringify({ semanticLifecycle: 'pass', pi: sdk.VERSION,
         requests: semanticRequests.length, outcomes: ['success', 'truncated', 'empty-candidate', 'abort-orphan', 'recovery', 'retry-success', 'terminal-error', 'retry-exhausted', 'disabled'] }));
+
+      semanticConfig(true, 1, true);
+      let firstId;
+      const rule = 'Keep the synthetic provider active.';
+      for (const turn of [1, 2]) {
+        faux.setResponses([fauxAssistantMessage('Acknowledged.'), fauxAssistantMessage('Checked.')]);
+        await session.prompt(turn === 1 ? rule : 'Repeat the check.');
+        await session.prompt('Confirm the result.');
+        const source = session.sessionManager.getBranch().findLast(e =>
+          e.type === 'message' && e.message.role === 'user' && JSON.stringify(e.message.content).includes(rule));
+        assert(source);
+        semanticReply = { choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({
+          schemaVersion: 1, updatedAt: '2026-01-01T00:00:00.000Z',
+          goals: [{ id: 'g' + turn, text: 'Verify the provider', status: 'active',
+            evidenceEntryIds: turn === 1 ? [source.id] : [] }],
+          findings: [], decisions: [], rejectedApproaches: [], openQuestions: [], blockers: [], preferences: [],
+          changes: { add: turn === 1 ? [{ scope: 'session', entryId: source.id, text: rule }] : [], release: [] },
+        }) } }] };
+        const result = await session.compact('__pi_vcc__');
+        const history = session.sessionManager.getBranch();
+        const cut = history.findLast(e => e.type === 'compaction');
+        assert.equal(cut.details.report.semantic.memory, 'fresh');
+        assert(result.summary.includes(rule));
+        const state = cut.details.lifecycle;
+        assert.equal(state.constraints[0].entryId, source.id);
+        const goal = state.sources.find(s => s.category === 'goals');
+        assert.deepEqual(goal.references, [{ entryId: source.id, role: 'user' }]);
+        assert.equal(history.find(e => e.id === cut.parentId).data.goals[0].id, goal.id);
+        firstId ??= goal.id;
+        assert.equal(goal.id, firstId);
+      }
+      semanticConfig(false);
+      console.log(JSON.stringify({ e04Lifecycle: 'pass', checkpoints: 2 }));
     } finally {
       writeFileSync(vccConfigPath, JSON.stringify({ overrideDefaultCompaction: true, debug: false, semanticCompaction: { enabled: false } }));
       if (semanticServer.listening) {

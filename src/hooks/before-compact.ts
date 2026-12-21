@@ -828,11 +828,13 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
       staleMemory = false,
       semanticAttempts?: ReturnType<typeof buildSemanticAttempts>,
       summaryBudget?: SummaryBudgetV1,
+      lifecycle?: Awaited<ReturnType<typeof runSemanticCompaction>>["lifecycle"],
     ) => ({
       compaction: {
         summary: finalSummary,
         details: {
           ...details,
+          ...(lifecycle ? { lifecycle } : {}),
           ...(semanticCompaction ? { semanticCompaction } : {}),
           report: buildCompactionReport({
             ...reportInputs,
@@ -936,7 +938,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
       };
       const composed = composeSummary(rendered);
       return finish(composed.finalSummary, semanticCompaction, false,
-        buildSemanticAttempts(observedAttempts, "accepted-for-commit"), composed.summaryBudget);
+        buildSemanticAttempts(observedAttempts, "accepted-for-commit"), composed.summaryBudget, pass.lifecycle);
     }).catch((error: unknown) => {
       const failureCode = semanticFailureCode(error);
       // Disposition describes the hook outcome only (C2): a valid candidate
@@ -948,7 +950,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
         : attempts.length === 0
           ? "no-candidate" as const
           : "rejected" as const;
-      const previous = renderPreviousSemanticMemory(branchEntries as any[]);
+      const previous = renderPreviousSemanticMemory(branchEntries as any[], settings.semanticCompaction.lifecycle);
       try {
         ctx?.ui?.notify?.(
           `pi-vcc: semantic compaction failed (${failureCode}); ${previous ? "keeping previous semantic memory" : "using VCC-only output"}`,
