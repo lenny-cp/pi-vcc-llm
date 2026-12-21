@@ -102,3 +102,9 @@ test("status command uses UI only and manual compaction has no duplicate complet
   expect(messages).toHaveLength(1);
   expect(messages[0]).toContain("VCC Session Statistics");
 });
+test("statistics name the last schema issue only when there is one", () => {
+  const failed = cut("none");
+  failed.details.semanticCompaction.schemaIssue = "/goals: one statement has conflicting statuses";
+  expect(sessionStatistics([failed], settings)).toMatch(/Last schema issue\s+\/goals: one statement/);
+  expect(sessionStatistics([failed, cut()], settings)).not.toContain("Last schema issue");
+});

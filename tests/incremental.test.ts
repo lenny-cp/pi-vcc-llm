@@ -35,7 +35,11 @@ test("unknown, duplicate or conflicting removals and overflow never evict existi
   for (const bad of [{ archive: ["made-up"] }, { archive: [id,id] },
     { archive: [id], goals: old.goals }, { currentState: { summary: "  " } },
     { goals: [1,2,3].map(n => ({ ...old.goals[0], text: String(n) })) }]) {
-    expect(mergeDelta(old, { ...delta, ...bad })).toBeUndefined();
+    const issues: string[] = [];
+    expect(mergeDelta(old, { ...delta, ...bad }, issues)).toBeUndefined();
+    expect(issues).toHaveLength(1);
+    expect(issues[0]).toMatch(/^\/[\w/]+: must/);
+    expect(issues[0]).not.toContain("made-up");
   }
   expect(old).toEqual(initial());
 });

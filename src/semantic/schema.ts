@@ -1,4 +1,4 @@
-import { Type, type Static } from "typebox";
+import { Type, type Static, type TSchema } from "typebox";
 import { Check, Errors } from "typebox/value";
 
 const Id = Type.String({ minLength: 1, maxLength: 80 });
@@ -84,12 +84,12 @@ export const parseSemanticMemory = (value: unknown): SemanticMemory | null =>
   Check(SemanticMemorySchema, value) ? value : null;
 
 /** First schema violation as "path: rule". Carries no model text, so it is safe to persist. */
-export const firstSchemaIssue = (value: unknown): string | undefined => {
-  const [error] = Errors(SemanticMemorySchema, value);
+export const firstSchemaIssue = (value: unknown, schema: TSchema = SemanticMemorySchema): string | undefined => {
+  const [error] = Errors(schema, value);
   return error ? `${error.instancePath || "/"}: ${error.message}` : undefined;
 };
 
-const fitToSchema = (schema: any, value: unknown): unknown => {
+export const fitToSchema = (schema: any, value: unknown): unknown => {
   if (schema.type === "string" && typeof value === "string" && value.length > (schema.maxLength ?? Infinity)) {
     return `${value.slice(0, schema.maxLength - 1)}…`;
   }

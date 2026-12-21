@@ -43,9 +43,11 @@ function cutsOf(branch: unknown[]) {
     const max = budget?.maxChars;
     const over = budget?.status === "infeasible" || (!!max && chars !== undefined && chars > max);
     const near = !!max && chars !== undefined && chars >= max * 0.9;
+    const issue = d.semanticCompaction?.schemaIssue;
     return [{ d, index, mode, state, report, plan, chars, max, over, near, tokens, missing,
       failed: status === "failed", failure: reason && failures.has(reason) ? reason : "failed",
-      requests: attempts?.length, ms: number(d.preparationMs) }];
+      requests: attempts?.length, ms: number(d.preparationMs),
+      issue: typeof issue === "string" ? issue.replace(/\s+/g, " ").slice(0, 160) : undefined }];
   });
 }
 
@@ -152,6 +154,7 @@ export function sessionStatistics(branch: unknown[], settings: SemanticCompactio
     row("Historical snapshots", snapshots),
     "",
     row("Last update", [stats.headline, ...stats.flags, stats.output].filter(Boolean).join(" · ")),
+    ...(last.issue ? [row("Last schema issue", last.issue)] : []),
     row("Next planned update", next),
   ].join("\n");
 }

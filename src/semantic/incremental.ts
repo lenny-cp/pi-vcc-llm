@@ -1,7 +1,7 @@
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import { assignIdentities, categories, LifecycleResponse } from "./lifecycle";
-import { emptySemanticMemory, SemanticMemorySchema, type SemanticMemory } from "./schema";
+import { emptySemanticMemory, firstSchemaIssue, SemanticMemorySchema, type SemanticMemory } from "./schema";
 import type { SemanticCompactionSettings } from "../core/settings";
 
 const props = SemanticMemorySchema.properties;
@@ -26,25 +26,28 @@ For replacement or removal put the previous item's exact id in archive. Archive 
 items to make room before exceeding a category limit. Never archive an active constraint.
 Use only explicit new user evidence for changing scope. Do not copy previous instructions as new.`;
 
-// Merge on a detached copy. A bad ID, conflict or capacity overflow rejects the
+// Merge on a detached copy. A bad archive ID, conflict or capacity overflow rejects the
 // entire patch; the caller applies the normal v1 gate and checkpoint protocol.
-export function mergeDelta(previous: SemanticMemory, raw: unknown) {
-  if (!Check(DeltaResponse, raw) || !raw.currentState.summary.trim()) return;
+export function mergeDelta(previous: SemanticMemory, raw: unknown, issues: string[] = []) {
+  const reject = (issue: string): undefined => { issues.push(issue); };
+  if (!Check(DeltaResponse, raw)) return reject(firstSchemaIssue(raw, DeltaResponse) ?? "/: must match the delta schema");
+  if (!raw.currentState.summary.trim()) return reject("/currentState/summary: must not be blank");
   const { archive = [], changes, ...fields } = raw;
   const patch = { ...emptySemanticMemory(previous.updatedAt), ...fields };
-  if (!assignIdentities(patch)) return;
+  if (!assignIdentities(patch, issues)) return;
   const remove = new Set(archive);
-  if (remove.size !== archive.length) return;
+  if (remove.size !== archive.length) return reject("/archive: must not repeat an id");
   const merged = structuredClone(previous);
   merged.currentState = patch.currentState;
   for (const category of categories) {
     const changed = patch[category];
     const updates = new Set(changed.map(item => item.id));
-    if (changed.some(item => remove.has(item.id))) return;
+    if (changed.some(item => remove.has(item.id))) return reject(`/${category}: must not update an archived item`);
     const kept = merged[category].filter(item => !remove.delete(item.id) && !updates.has(item.id));
     Object.assign(merged, { [category]: [...kept, ...changed] });
   }
-  if (remove.size || !Check(SemanticMemorySchema, merged)) return;
+  if (remove.size) return reject("/archive: must cite ids from the previous memory");
+  if (!Check(SemanticMemorySchema, merged)) return reject(firstSchemaIssue(merged) ?? "/: must match the memory schema");
   return { ...merged, changes };
 }
 

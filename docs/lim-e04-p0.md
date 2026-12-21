@@ -21,16 +21,16 @@ Only an explicit boolean `semanticCompaction.lifecycle = true` enables E04 durin
 
 ### A — Identity
 
-The runtime computes a 24-hex-character identifier from SHA-256 over the JSON pair of category and whitespace-normalized primary text. Casing and punctuation matter. Status and rationale can change without altering the ID. Reused model IDs cannot overwrite unrelated items. Duplicate normalized keys in one category reject the candidate. A rewording gets a new ID. Identical statements across tasks still share a content key. No fuzzy equivalence or semantic merge is assumed.
+The runtime computes a 24-hex-character identifier from SHA-256 over the JSON pair of category and whitespace-normalized primary text. Casing and punctuation matter. Status and rationale can change without altering the ID. Reused model IDs cannot overwrite unrelated items. Repeated statements in one category merge. The candidate is rejected if their statuses conflict. A rewording gets a new ID. Identical statements across tasks still share a content key. No fuzzy equivalence or semantic merge is assumed.
 
 ### B — Constraints and changes of task
 
-The model returns a required `changes` object with `add` and `release` arrays and an optional `taskStart`. Each change cites a new, visible user entry on the active ancestry and a complete sentence after whitespace normalization. Sentences split on whitespace following a period, question mark or exclamation mark. The maximum quote length is 240 characters. This deliberately conservative check may reject lists, abbreviations or long instructions.
+The model returns a required `changes` object with `add` and `release` arrays and an optional `taskStart`. Each change cites a new, visible user entry on the active ancestry and a complete sentence after whitespace normalization. Sentences split on whitespace following a period, question mark or exclamation mark. The maximum quote length is 240 characters. List items are accepted and stored with their lead-in and parent items, so "Never: / - deploy" stays "Never: deploy". A missing final punctuation mark is tolerated. Partial, ambiguous and over-long quotes are not.
 
 - Keep up to six active constraints across checkpoints, including those omitted by the next response.
 - A task switch expires task constraints. Session constraints survive until explicitly released. A release must cite an active ID. The checkpoint records released and expired IDs.
 - The model proposes scope, transition and revocation. A matching quote validates origin only. Human-labelled tests must still check meaning, negation, quotations and user intent.
-- Reject invalid changes, overflow and conflicting identities as schema failures. Skip lossy schema repair in this mode. The E03 retry limit, nonempty memory check and stale fallback still apply. Constraints alone cannot replace a nonempty memory.
+- Drop a change without a matching new user statement and report it in `schemaIssue`. Existing constraints stay active. A dropped new rule is not proposed again later. Reject overflow, conflicting statuses and invalid deltas as schema failures. Repair full answers, never deltas. A retry names the violated rule. The E03 retry limit, nonempty memory check and stale fallback still apply. Constraints alone cannot replace a nonempty memory.
 - Only a successful checkpoint with a linked memory can contribute state. Old E03 checkpoints start with no lifecycle. Turning E04 off ignores the extension. A later successful E03 checkpoint starts a new baseline if E04 is re-enabled.
 
 ### C — Source index

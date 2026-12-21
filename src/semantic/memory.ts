@@ -6,7 +6,7 @@ import { sanitize } from "../core/sanitize";
 import { DeltaResponse, deltaPrompt, mergeDelta, updatePlan, type UpdatePlan } from "./incremental";
 import {
   advanceLifecycle, assignIdentities, constraintLines, LifecycleResponse, lifecyclePrompt, readActive, recallSources,
-  type Lifecycle,
+  repairLifecycleResponse, type Lifecycle,
 } from "./lifecycle";
 import type { SemanticAttemptV1 } from "../core/compaction-report";
 import {
@@ -522,9 +522,10 @@ export const runSemanticCompaction = async (options: {
 
   // E03-B2: one absolute deadline and one linked abort controller for the
   // whole semantic operation. Attempts never reset the timeout; the parent
-  // signal is inherited, and every attempt re-dispatches the SAME request
-  // (same prompts, previous memory and sources) — a failed candidate is
-  // never used as previous memory.
+  // signal is inherited, and every attempt uses the same prompts, previous
+  // memory and sources — a failed candidate is never used as previous memory.
+  // Lifecycle retries append the violated rule at the very end, which keeps
+  // the prompt prefix cacheable.
   const maxAttempts = settings.maxAttempts === 2 ? 2 : 1;
   const deadlineAt = Date.now() + settings.timeoutMs;
   const controller = new AbortController();
@@ -570,6 +571,7 @@ export const runSemanticCompaction = async (options: {
   };
 
   let terminal: SemanticCompactionError | null = null;
+  let feedback = "";
   try {
     for (let attemptNumber = 1; attemptNumber <= maxAttempts; attemptNumber++) {
       // Before any retry, check the remaining deadline and abort state.
@@ -587,7 +589,7 @@ export const runSemanticCompaction = async (options: {
         const result = await requestSemanticCompletion({
           settings: { ...settings, maxOutputTokens: plan?.outputTokens ?? settings.maxOutputTokens, timeoutMs: remainingMs() },
           model: options.model,
-          prompts,
+          prompts: { ...prompts, user: prompts.user + feedback },
           jsonSchema,
           signal: controller.signal,
           fetchImpl: options.fetchImpl,
@@ -644,19 +646,24 @@ export const runSemanticCompaction = async (options: {
         break;
       }
       // Recorded even when the repair succeeds, so what the model got wrong stays visible.
-      // E04 changes must survive intact. Repairing a malformed delta could release
-      // the wrong constraint or turn a clipped quote into a different instruction.
-      const response = delta ? mergeDelta(previous, decoded)
-        : enabled && Check(LifecycleResponse, decoded) ? decoded : undefined;
-      const schemaIssue = enabled ? undefined : firstSchemaIssue(decoded);
-      const repaired = schemaIssue ? repairSemanticMemory(decoded, now()) : decoded;
+      // A delta is never repaired: a clipped update would overwrite good memory. Full
+      // answers are, and every quoted change is still checked against its user message.
+      const issues: string[] = [];
+      const answerIssue = delta ? undefined : firstSchemaIssue(decoded, enabled ? LifecycleResponse : SemanticMemorySchema);
+      if (answerIssue) issues.push(answerIssue);
+      const response = !enabled ? undefined
+        : delta ? mergeDelta(previous, decoded, issues)
+        : Check(LifecycleResponse, decoded) ? decoded : repairLifecycleResponse(decoded, now());
+      const repaired = !enabled && answerIssue ? repairSemanticMemory(decoded, now()) : decoded;
       const parsed = enabled ? response : parseSemanticMemory(repaired);
-      const normalized = parsed && (!enabled || assignIdentities(parsed))
+      const normalized = parsed && (!enabled || assignIdentities(parsed, issues))
         ? normalizeSemanticMemory(parsed, now(), knownIds) : undefined;
       const lifecycle = normalized && response ? advanceLifecycle(
         normalized, previous, checkpoint?.active, response.changes,
-        options.branchEntries, checkpoint?.index ?? -1, input,
+        options.branchEntries, checkpoint?.index ?? -1, input, issues,
       ) : undefined;
+      // Issues name paths and rules only, so they are safe to persist and to send back.
+      const schemaIssue = issues.length > 1 ? `${issues[0]} (+${issues.length - 1} more)` : issues[0];
       if (!normalized || (enabled && !lifecycle)) {
         recordAttempt({
           durationMs: elapsed(),
@@ -665,10 +672,14 @@ export const runSemanticCompaction = async (options: {
           httpStatus: observedHttpStatus,
           providerErrorCode: null,
           finishReason,
-          schemaRepair: !enabled,
+          schemaRepair: !delta,
           usage,
         });
-        terminal = new SemanticCompactionError("schema-validation", enabled ? undefined : firstSchemaIssue(repaired));
+        const rejection = enabled ? issues.at(-1) : firstSchemaIssue(repaired);
+        terminal = new SemanticCompactionError("schema-validation", rejection);
+        if (enabled && rejection) {
+          feedback = `\n\nYour previous answer was rejected. ${rejection}. Return a complete corrected answer.`;
+        }
         if (mayRetry()) continue;
         break;
       }

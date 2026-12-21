@@ -622,7 +622,7 @@ Hybrid semantic compaction adds a leading operational-state layer for current st
 1. The existing deterministic VCC output remains authoritative for exact facts such as paths, commands, errors, ports, model names, configuration values, and turn order.
 2. The semantic model may only add interpretative memory. It never rewrites or replaces the VCC output.
 3. The request uses API-level JSON Schema structured output. Model output is parsed as JSON, checked against the same closed versioned schema, normalized, and rendered by pi-vcc. Evidence IDs that do not match a real session entry are dropped. Free-form model Markdown is never appended.
-4. An answer that breaks the schema is repaired without inventing content: over-long text is cut, unknown fields are removed, items that still fail (an unknown status, a missing required field) are dropped, and missing categories become empty. Only an answer that is not a JSON object fails validation.
+4. An answer that breaks the schema is repaired without inventing content: over-long text is cut, unknown fields are removed, items that still fail (an unknown status, a missing required field) are dropped, and missing categories become empty. Only an answer that is not a JSON object fails validation. With `lifecycle`, full answers are repaired the same way and repeated statements merge. A proposed constraint, release or task switch that does not match a complete new user statement is dropped, so existing constraints stay active. Conflicting statuses, more than six active constraints and invalid incremental updates still reject the answer.
 5. Any endpoint, timeout, abort, HTTP, JSON, schema, or persistence failure keeps the last persisted semantic state, marked as possibly outdated, in front of the VCC output, or returns the VCC-only result when there is none yet.
 
 Not every engine enforces the schema while decoding. llama.cpp turns it into a
@@ -638,7 +638,8 @@ the semantic status (`success`, `empty`, or `failed`), model, duration, and a
 safe failure code when applicable. `schemaIssue` names the first schema
 violation as path and rule (for example `/preferences/0/text: must not have more
 than 240 characters`), also when the repair succeeded; it never contains model
-text. `truncated` means the model hit `maxOutputTokens` before finishing the
+text. With `lifecycle` it also names dropped changes, `/pi-vcc-status` shows it for
+the last compaction, and a retry sends it back to the model. `truncated` means the model hit `maxOutputTokens` before finishing the
 JSON; raise it if that recurs.
 
 Closed items (completed goals, superseded decisions, resolved questions and

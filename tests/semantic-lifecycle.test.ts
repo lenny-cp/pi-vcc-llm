@@ -149,8 +149,9 @@ test("stale rendering follows the linked checkpoint and ignores orphan memory", 
   expect(renderPreviousSemanticMemory(history.slice(1), true)).toBe("");
 });
 
-test("unsupported, partial, off-branch and old user instructions fail closed", async () => {
-  const history = committed(await initial());
+test("unsupported, partial, off-branch and old user instructions are dropped without losing the memory", async () => {
+  const first = await initial();
+  const history = committed(first);
   for (const changes of [
     { ...delta, add: [{ scope: "task", entryId: "a1", text: "Deploy now." }] },
     { ...delta, add: [{ scope: "task", entryId: "u2", text: "deploy now." }] },
@@ -158,9 +159,19 @@ test("unsupported, partial, off-branch and old user instructions fail closed", a
     { ...delta, taskStart: { entryId: "u1", text: "Wrong." } },
     { ...delta, release: [{ id: "unknown", entryId: "u2", text: "Do not deploy now." }] },
     { add: [] },
-  ]) await expect(simulate(branch, changes)).rejects.toMatchObject({ code: "schema-validation" });
-  await expect(simulate(history, { ...delta, add: rules })).rejects.toMatchObject({ code: "schema-validation" });
-  await expect(simulate(branch, { ...delta, add: rules }, base, [branch[1]])).rejects.toMatchObject({ code: "schema-validation" });
+  ]) {
+    const pass = await simulate(branch, changes);
+    expect(pass.memory.goals[0].text).toBe("Check VCC");
+    expect(pass.lifecycle).toMatchObject({ constraints: [], released: [], expired: [] });
+    expect(pass.lifecycle?.taskStartEntryId).toBeUndefined();
+    expect(pass.schemaIssue).toStartWith("/changes");
+    expect(pass.schemaIssue).not.toMatch(/deploy|sibling|Wrong|unknown/i);
+    expect(pass.attempts[0]).toMatchObject({ outcome: "candidate-valid", schemaRepair: true });
+  }
+  const old = await simulate(history, { ...delta, add: rules });
+  expect(old.lifecycle?.constraints).toEqual(first.lifecycle!.constraints);
+  expect(old.schemaIssue).toBe("/changes/add/0: must cite a new user entry (+1 more)");
+  expect((await simulate(branch, { ...delta, add: rules }, base, [branch[1]])).lifecycle?.constraints).toEqual([]);
 });
 
 test("source index excludes unselected or foreign evidence and filters unsupported preferences", async () => {
@@ -208,4 +219,66 @@ test("an E03 checkpoint can seed E04 without rewriting its payload", async () =>
   expect(result.memory.goals[0].evidenceEntryIds).toEqual(["u1"]);
   expect(result.lifecycle?.constraints).toEqual([]);
   expect(old.memory.goals[0].id).toBe("g1");
+});
+
+test("an invalid task switch or release keeps existing rules active and valid siblings apply", async () => {
+  const first = await initial();
+  const next = msg("u3", "Maybe switch to reporting later. Answer briefly.");
+  const [task, session] = first.lifecycle!.constraints;
+  const pass = await simulate([...committed(first), next], {
+    taskStart: { entryId: "u3", text: "switch to reporting" },
+    release: [{ id: session.id, entryId: "u3", text: "Stop using German." }],
+    add: [{ entryId: "u3", scope: "session", text: "Invented rule." }, { entryId: "u3", scope: "session", text: "Answer briefly." }],
+  });
+  expect(pass.lifecycle?.constraints.map(c => c.text)).toEqual([task.text, session.text, "Answer briefly."]);
+  expect(pass.lifecycle).toMatchObject({ released: [], expired: [] });
+  expect(pass.schemaIssue).toBe("/changes/taskStart: must quote a complete user statement (+2 more)");
+});
+
+test("list items are accepted with their lead-in and survive the next checkpoint", async () => {
+  const list = [msg("u1", "Check the vault\n\nNever:\n- write to the vault\n- deploy")];
+  const pass = await simulate(list, { ...delta, add: [
+    { entryId: "u1", scope: "session", text: "write to the vault" }, { entryId: "u1", scope: "session", text: "- deploy" },
+  ] });
+  expect(pass.schemaIssue).toBeUndefined();
+  expect(pass.lifecycle?.constraints.map(c => c.text)).toEqual(["Never: write to the vault", "Never: deploy"]);
+  const history = [...list, ...committed(pass).slice(branch.length), msg("u2", "Continue.")];
+  expect((await simulate(history)).lifecycle?.constraints).toEqual(pass.lifecycle!.constraints);
+});
+
+test("full answers are repaired: long text is cut, repeated statements merge", async () => {
+  const pass = await simulate(branch, { ...delta, add: [{ ...rules[0], text: "x".repeat(300) }] }, {
+    ...base, currentState: { summary: "s".repeat(300) }, extra: 1,
+    findings: [{ id: "a", text: "Same", evidenceEntryIds: ["u1"] }, { id: "b", text: "Same", evidenceEntryIds: ["a1"] }],
+  });
+  expect(pass.memory.currentState?.summary).toHaveLength(240);
+  expect(pass.memory.findings).toHaveLength(1);
+  expect(pass.memory.findings[0].evidenceEntryIds).toEqual(["a1", "u1"]);
+  expect(pass.lifecycle?.constraints).toEqual([]);
+  expect(pass.schemaIssue).not.toMatch(/xx|ss/);
+  await expect(simulate(branch, delta, {})).rejects.toMatchObject({ code: "empty-candidate" });
+});
+
+test("a rejected answer names its rule and the retry receives it after an unchanged prefix", async () => {
+  const prompts: string[] = [];
+  const conflict = { ...base, goals: [...base.goals, { ...base.goals[0], status: "completed" }], changes: delta };
+  const run = (answers: unknown[]) => runSemanticCompaction({
+    settings: {
+      enabled: true, lifecycle: true, maxAttempts: 2, endpoint: "http://localhost/v1/chat/completions",
+      apiKey: "", timeoutMs: 5000, maxInputChars: 80000, maxOutputTokens: 2000, temperature: 0.1,
+      disableThinking: true, includeToolMetadata: true, maxThinkingChars: 0, maxToolOutputChars: 0, failureMode: "vcc-only",
+    },
+    branchEntries: branch, sources: branch.map(e => ({ entryId: e.id, message: e.message as any })),
+    fetchImpl: (async (_: unknown, init: RequestInit) => {
+      prompts.push(JSON.parse(String(init.body)).messages[1].content);
+      return Response.json({ choices: [{ message: { content: JSON.stringify(answers.shift()) }, finish_reason: "stop" }] });
+    }) as any,
+  });
+  const pass = await run([conflict, { ...base, changes: delta }]);
+  expect(pass.attempts.map(a => a.outcome)).toEqual(["candidate-rejected", "candidate-valid"]);
+  expect(prompts[1]).toStartWith(prompts[0]);
+  expect(prompts[1].slice(prompts[0].length)).toContain("/goals: one statement has conflicting statuses");
+  await expect(run([conflict, conflict])).rejects.toMatchObject({
+    code: "schema-validation", schemaIssue: "/goals: one statement has conflicting statuses",
+  });
 });
