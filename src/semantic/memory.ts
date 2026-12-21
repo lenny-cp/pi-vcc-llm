@@ -1,6 +1,8 @@
 import type { SemanticCompactionSettings } from "../core/settings";
 import { Check } from "typebox/value";
 import { recallFiles } from "../core/file-index";
+import { clip } from "../core/content";
+import { sanitize } from "../core/sanitize";
 import {
   advanceLifecycle, assignIdentities, constraintLines, LifecycleResponse, lifecyclePrompt, readActive, recallSources,
   type Lifecycle,
@@ -256,34 +258,76 @@ const provenSemanticSuccess = (entry: Record<string, any>): boolean => {
  * global chronological selection, no cross-fork lookup and no old-JSONL
  * rewrite. The same resolution feeds the semantic request and the stale
  * rendering, so both can never disagree about what is current. */
-const resolveCheckpoint = (branchEntries: unknown[], lifecycle: boolean) => {
-  const byId = new Map<string, unknown>();
-  for (const entry of branchEntries) {
+function* committedCheckpoints(branchEntries: unknown[], lifecycle: boolean) {
+  const byId = new Map<string, number>();
+  for (const [position, entry] of branchEntries.entries()) {
     const id = (entry as { id?: unknown } | null)?.id;
-    if (typeof id === "string") byId.set(id, entry);
+    if (typeof id === "string") byId.set(id, byId.has(id) ? -1 : position);
   }
   for (let index = branchEntries.length - 1; index >= 0; index--) {
     const entry = branchEntries[index] as Record<string, any> | null;
     if (entry?.type !== "compaction") continue;
     if (entry.details?.compactor !== "pi-vcc") continue;
     if (!provenSemanticSuccess(entry)) continue;
-    const parent = typeof entry.parentId === "string" ? byId.get(entry.parentId) as Record<string, any> | undefined : undefined;
+    const position = byId.get(entry.parentId);
+    if (position === undefined || position < 0 || position >= index) continue;
+    const parent = branchEntries[position] as Record<string, any>;
     if (parent?.type !== "custom" || parent.customType !== SEMANTIC_MEMORY_CUSTOM_TYPE) continue;
     const memory = parseStoredMemoryEntry(parent.data);
     if (!memory || !hasSemanticContent(memory)) continue;
     const active = lifecycle && entry.details.lifecycle !== undefined
       ? readActive(entry.details.lifecycle, branchEntries.slice(0, index)) : undefined;
     if (lifecycle && entry.details.lifecycle !== undefined && !active) continue;
-    return { memory, active, index };
+    const id = typeof entry.id === "string" && byId.get(entry.id) === index ? entry.id : undefined;
+    yield { memory, active, index, id };
   }
-  return null;
-};
+}
+
+function resolveCheckpoint(branch: unknown[], lifecycle: boolean) {
+  const first = committedCheckpoints(branch, lifecycle).next();
+  return first.done ? null : first.value;
+}
 
 export const resolveLastKnownGoodMemory = (branchEntries: unknown[]): SemanticMemory | null =>
   resolveCheckpoint(branchEntries, false)?.memory ?? null;
 
 export function recallCheckpointSources(branch: unknown[], key: string): string {
   if (key === "files" || key.startsWith("files:")) return recallFiles(branch, key);
+  if (key === "history" || key.startsWith("history:") || key.startsWith("at:") || key === "memory") {
+    const [mode, selector, ...rest] = key.split(":");
+    const page = Number(selector ?? 1);
+    if (mode === "history" && (!Number.isSafeInteger(page) || page < 1)) return "Use history:1 or history:1:search terms";
+    const terms = rest.join(":").toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8);
+    const rows: string[] = [];
+    for (const cp of committedCheckpoints(branch, true)) {
+      if (!cp.id || !/^[\w-]{1,80}$/.test(cp.id)) continue;
+      if (mode === "at" && cp.id !== selector) continue;
+      if (mode === "at" && rest.length) {
+        // Legacy IDs are model-assigned. Re-key only this detached lookup copy.
+        const copy = structuredClone(cp.memory);
+        if (!assignIdentities(copy)) return "Ambiguous historical keys.";
+        return recallSources(copy, cp.active ?? { schemaVersion: 1, constraints: [] },
+          branch.slice(0, cp.index), rest.join(":"));
+      }
+      const m = cp.memory;
+      const working = [m.currentState?.summary, m.currentState?.nextAction,
+        ...m.goals.map(x => x.status + " " + x.text), ...m.openQuestions.map(x => x.question),
+        ...m.blockers.map(x => x.text)].filter(Boolean);
+      const session = [...constraintLines(cp.active), ...m.decisions.map(x => x.status + " " + x.decision),
+        ...m.findings.map(x => x.text), ...m.rejectedApproaches.map(x => x.approach), ...m.preferences.map(x => x.text)];
+      if (mode === "memory") return clip(sanitize("Latest successful snapshot " + cp.id +
+        "\nWorking memory\n" + working.join("\n") + "\nSession memory\n" + session.join("\n")), 5000);
+      if (mode === "at") return clip(sanitize(renderSemanticMemory(m, true, constraintLines(cp.active))), 6000);
+      const lines = [...working, ...session, ...m.decisions.map(x => x.rationale ?? ""),
+        ...m.rejectedApproaches.map(x => x.reason ?? ""), m.currentState?.lastValidatedResult ?? ""];
+      const haystack = lines.join(" ").toLowerCase();
+      if (!terms.every(t => haystack.includes(t))) continue;
+      const match = lines.find(s => terms.some(t => s?.toLowerCase().includes(t))) ?? lines[0] ?? "";
+      rows.push("at:" + cp.id + " " + clip(sanitize(match).replace(/\s+/g, " "), 160));
+    }
+    return [`Historical snapshots (may be outdated), ${rows.length} matches. Use at:<id> or at:<id>:list.`,
+      ...rows.slice((page - 1) * 10, page * 10)].join("\n");
+  }
   const checkpoint = resolveCheckpoint(branch, true);
   if (!checkpoint?.active) return "No committed E04 source index on this branch.";
   return recallSources(checkpoint.memory, checkpoint.active, branch.slice(0, checkpoint.index), key);

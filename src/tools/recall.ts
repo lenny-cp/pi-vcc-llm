@@ -85,7 +85,7 @@ export const registerRecallTool = (pi: ExtensionAPI) => {
     label: "VCC Recall",
     description:
       "Search session history. Defaults to active lineage; use scope:'all' to include off-lineage branches." +
-      " Use source:'list' then source:'<key>' for bounded evidence from the active checkpoint. " +
+      " Use source:'memory' for working and session state, 'history:1:terms' to find past tasks, 'at:<id>' to inspect one, 'files:1:path' for file activity. " +
       "Use scope:'compaction:N' to search within a specific compaction's message range.",
     promptSnippet:
       "vcc_recall: Search history; default scope is active lineage. " +
@@ -93,7 +93,7 @@ export const registerRecallTool = (pi: ExtensionAPI) => {
       "Use scope:'compaction:N' or scope:'compaction:latest' for targeted search within a compaction segment. " +
       "expand:[indices] returns full content for those entries, composable with query to expand matched results.",
     parameters: Type.Object({
-      source: Type.Optional(Type.String({ description: "Use list or a checkpoint item key alone. Active branch only." })),
+      source: Type.Optional(Type.String({ description: "Active branch only. Use alone: memory, history:1[:terms], at:<id>[:list|:<key>], list, <key>, files:1[:path]." })),
       query: Type.Optional(
         Type.String({ description: "Search terms or regex pattern (e.g. 'hook|inject', 'fail.*build'). Multi-word = OR ranked by relevance." }),
       ),

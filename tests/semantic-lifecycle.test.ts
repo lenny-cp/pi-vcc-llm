@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { renderPreviousSemanticMemory, runSemanticCompaction, SEMANTIC_MEMORY_CUSTOM_TYPE } from "../src/semantic/memory";
+import { recallCheckpointSources, renderPreviousSemanticMemory, runSemanticCompaction, SEMANTIC_MEMORY_CUSTOM_TYPE } from "../src/semantic/memory";
 import { emptySemanticMemory } from "../src/semantic/schema";
 import { registerRecallTool } from "../src/tools/recall";
 import { registerVccRecallCommand } from "../src/commands/vcc-recall";
@@ -43,6 +43,27 @@ const committed = (pass: Awaited<ReturnType<typeof simulate>>) => [
   } },
 ];
 const initial = () => simulate(branch, { ...delta, add: rules });
+
+test("50 linked snapshots keep historical work searchable without restoring it as current", async () => {
+  const first = await initial();
+  const history: any[] = committed(first);
+  for (let i = 2; i <= 50; i++) {
+    history.push({ id: "m" + i, type: "custom", customType: SEMANTIC_MEMORY_CUSTOM_TYPE,
+      data: { ...base, goals: [{ ...base.goals[0], text: "Task " + i }] } });
+    history.push({ id: "c" + i, parentId: "m" + i, type: "compaction",
+      details: { compactor: "pi-vcc", semanticCompaction: { status: "success" } } });
+  }
+  history.push({ id: "orphan", type: "custom", customType: SEMANTIC_MEMORY_CUSTOM_TYPE,
+    data: { ...base, findings: [{ id: "secret", text: "orphan text" }] } });
+  expect(recallCheckpointSources(history, "history:5")).toContain("at:c ");
+  expect(recallCheckpointSources(history, "history:1:orphan")).toContain("0 matches");
+  expect(recallCheckpointSources(history, "history:1:VCC")).toContain("1 matches");
+  expect(recallCheckpointSources(history, "memory")).toContain("Task 50");
+  expect(recallCheckpointSources(history, "memory")).not.toContain("Check VCC");
+  expect(recallCheckpointSources(history, "at:c")).toContain("may be outdated");
+  expect(recallCheckpointSources(history, "at:c:" + first.memory.goals[0].id)).toContain("Keep Mistral");
+  expect(recallCheckpointSources(history, "at:c2:list")).toContain("Task 2");
+});
 
 test("selective recall is bounded, branch-local and ignores forged source links", async () => {
   const pass = await initial();

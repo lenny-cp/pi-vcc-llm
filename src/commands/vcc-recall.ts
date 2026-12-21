@@ -11,7 +11,7 @@ const DEFAULT_RECENT = 25;
 
 export const registerVccRecallCommand = (pi: ExtensionAPI) => {
   pi.registerCommand("pi-vcc-recall", {
-    description: "Search history, or use source:list and source:<key> for active checkpoint evidence.",
+    description: "Search history or use source:memory, source:history:1, source:at:<id>, source:files:1 or source:list.",
     handler: async (args: string, ctx) => {
       if (args.trim().startsWith("source:")) {
         const content = recallCheckpointSources(ctx.sessionManager.getBranch(), args.trim().slice(7));
