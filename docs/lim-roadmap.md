@@ -18,7 +18,7 @@ Status (2026-12-21): E03 RC1 implemented and observed in dev-work-v5. The field 
 | E03-A/B/C reliable VCC | RC1 merged at 338364e, Pi 1.9.0 baseline at 05f2bbc | Verify model-specific failures, continuity and effective profile under the [acceptance matrix](lim-e03-spec.md) |
 | E03-D bounded summary | [Implemented](lim-e03-d-acceptance.md) in d7253a2 and corrected in e2ac730 | Review six infeasible budgets and check preservation of critical state |
 | Evaluation kit v0.2 | Preview contract and memory readers applied to real sessions | Resolve incomplete lineage coverage, annotate task boundaries and review memory quality |
-| E04 context lifecycle manager | Planned | Stable identities, explicit constraints and scope, source index, selective rehydration, adaptive retention; cache-aware policy only after evidence |
+| E04 context lifecycle manager | [P0 offline prototype](lim-e04-p0.md) at 1544a2d, disabled by default | Review identity, task transitions, user authority and sources before live testing. Selective retrieval and adaptive retention remain planned |
 | E05 controlled benchmark | Planned | Matched tasks/model/quant/engine/profile, multiple trials, independent oracle and failure accounting |
 
 ## Ownership and integration
@@ -57,4 +57,4 @@ Frozen Pi 1.9.0 verification in an isolated Windows copy passed typecheck, 647 B
 
 ## Next review
 
-Validate fresh memory across consecutive Mistral checkpoints and inspect task transitions against source evidence. Review timeouts and infeasible summaries separately. Confirm the selected host and exact E03 profile before acceptance. E04 remains planned and controlled comparisons belong to E05.
+Validate fresh memory across consecutive Mistral checkpoints and inspect task transitions against source evidence. Review timeouts and infeasible summaries separately. Confirm the selected host and exact E03 profile before acceptance. E04 P0 proceeds offline in parallel. Controlled comparisons belong to E05.
