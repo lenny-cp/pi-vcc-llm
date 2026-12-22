@@ -1,3 +1,4 @@
+import { resolveSemanticBudget } from "../src/core/settings";
 import { expect, test } from "bun:test";
 import { runSemanticCompaction, SEMANTIC_MEMORY_CUSTOM_TYPE, recallCheckpointSources } from "../src/semantic/memory";
 import { mergeDelta, updatePlan } from "../src/semantic/incremental";
@@ -100,4 +101,23 @@ test("50 consecutive passes use periodic snapshots, preserve evidence and recove
   expect(full).toBe(10);
   expect(recallCheckpointSources(branch, "memory")).toContain("0 VCC cuts ago");
   expect(recallCheckpointSources(branch, "at:c1")).toContain("No model switch");
+});
+
+test("Muse recovery stays scoped to the model and resets after success", () => {
+  const muse = "muse-glimmer-1.5-30b-gsq-rco-iq3-xxs-vision";
+  const failed = { type: "compaction", details: { compactor: "pi-vcc", updatePlan: { outputTokens: 4096 },
+    semanticCompaction: { model: muse, status: "failed", failureCode: "truncated" } } };
+  const branch = [failed, { type: "message" }];
+  for (const id of ["basalt", "qwen", "nemochunk", model, muse + "-other"]) {
+    expect(resolveSemanticBudget(settings, id, 8192, branch)).toBe(settings);
+  }
+  expect(resolveSemanticBudget(settings, muse, 8192, branch)).toMatchObject({ maxOutputTokens: 6144, timeoutMs: 450000 });
+  expect(resolveSemanticBudget(settings, muse, 5000, branch).maxOutputTokens).toBe(5000);
+  expect(resolveSemanticBudget(settings, muse, 8192, [...branch, { type: "compaction",
+    details: { compactor: "pi-vcc", semanticCompaction: { model: muse, status: "success" } } }]))
+    .toMatchObject({ maxOutputTokens: 4096, timeoutMs: 300000 });
+  failed.details.updatePlan.outputTokens = 2000;
+  expect(resolveSemanticBudget(settings, muse, 8192, branch).maxOutputTokens).toBe(4096);
+  expect(resolveSemanticBudget({ ...settings, modelBudgets: { [muse]: {} } }, muse, 8192, branch))
+    .toMatchObject(settings);
 });

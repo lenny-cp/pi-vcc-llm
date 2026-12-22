@@ -46,7 +46,7 @@ function cutsOf(branch: unknown[]) {
     const issue = d.semanticCompaction?.schemaIssue;
     return [{ d, index, mode, state, report, plan, chars, max, over, near, tokens, missing,
       failed: status === "failed", failure: reason && failures.has(reason) ? reason : "failed",
-      requests: attempts?.length, ms: number(d.preparationMs),
+      lastOutput: output.at(-1), requests: attempts?.length, ms: number(d.preparationMs),
       issue: typeof issue === "string" ? issue.replace(/\s+/g, " ").slice(0, 160) : undefined }];
   });
 }
@@ -65,15 +65,18 @@ function describe(cuts: Cut[], theme?: Theme) {
     state === "deterministic" ? "accent" : "success";
   const label = state === "stale" && age !== null ? `stale (${age} cut${age === 1 ? "" : "s"} ago)` :
     state === "none" ? "no memory" : state;
-  const headline = [tone === "error" || tone === "warning" ? "⚠" : "", mode, failed ? failure : "", label]
+  const headline = [tone === "error" || tone === "warning" ? "⚠" : "", mode, failed ? "failed " + failure : "", label]
     .filter(Boolean).join(" ");
   const flags = [
+    failed && "VCC fallback",
     retry && `retry ${requests}/2`,
     repeated && "repeated",
     plan?.reducedInput && "reduced input",
     last.d.retention?.policy === "cold-prefix" && "cold-prefix",
   ].filter(Boolean);
-  const output = requests ? (missing === requests ? "? tok" : fmt(tokens) + (missing ? "+? tok" : " tok")) : "";
+  const output = failed && failure === "truncated" && last.lastOutput != null && plan?.outputTokens
+    ? `last ${fmt(last.lastOutput)}/${fmt(plan.outputTokens)} tok`
+    : requests ? (missing === requests ? "? tok" : fmt(tokens) + (missing ? "+? tok" : " tok")) : "";
   return { tone, headline: paint(theme, tone, headline), flags, output };
 }
 

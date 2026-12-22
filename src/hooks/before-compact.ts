@@ -11,7 +11,7 @@ import {
   isCodexContextOverflowPending,
   isCodexOutputLimitError,
 } from "../core/codex-output-limit";
-import { loadSettings, getModelThreshold, resolveSemanticEndpoint, type PiVccSettings } from "../core/settings";
+import { loadSettings, getModelThreshold, resolveSemanticBudget, resolveSemanticEndpoint, type PiVccSettings } from "../core/settings";
 import { resolveContextBudget } from "../core/context-budget";
 import { planRetention } from "../core/adaptive-retention";
 import { buildFileIndex, type FileIndex } from "../core/file-index";
@@ -617,6 +617,8 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
     // pi-core's keepRecentTokens when the window is unknown.
     const contextWindow = (ctx as any)?.model?.contextWindow ?? 0;
     const maxTokens = (ctx as any)?.model?.maxTokens ?? 0;
+    const semanticModel = ctx?.model?.id ?? settings.semanticCompaction.model;
+    settings.semanticCompaction = resolveSemanticBudget(settings.semanticCompaction, semanticModel, maxTokens, branchEntries);
     const keepRecentTokens = (preparation as any)?.settings?.keepRecentTokens ?? 20000;
     const overhead = contextWindow > 0 ? Math.min(32768, Math.floor(contextWindow * 0.2)) : 32768;
     const outputReserve = maxTokens > 0 ? maxTokens : Math.floor(contextWindow * 0.5);
@@ -896,7 +898,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
     ];
 
     const semanticStartedAt = Date.now();
-    const semanticModel = (ctx as any)?.model?.id ?? settings.semanticCompaction.model;
+
     const runSemanticPass = async () => {
       const endpoint = resolveSemanticEndpoint(settings.semanticCompaction, (ctx as any)?.model);
       if (endpoint === undefined) throw new SemanticCompactionError("endpoint-policy");

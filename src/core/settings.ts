@@ -117,6 +117,8 @@ export interface SummaryBudgetSettings {
 }
 
 export interface SemanticCompactionSettings {
+  /** Exact model IDs. An empty entry disables built-in tuning for this ID. */
+  modelBudgets?: Record<string, SemanticBudget>;
   enabled: boolean;
   endpoint: string;
   /** @deprecated The compaction hook uses pi's active model ID. */
@@ -249,6 +251,8 @@ const normalizeSemanticCompactionSettings = (
       ? candidate.model.trim()
       : undefined,
     apiKey: typeof candidate.apiKey === "string" ? candidate.apiKey : defaults.apiKey,
+    ...(candidate.modelBudgets && typeof candidate.modelBudgets === "object" && !Array.isArray(candidate.modelBudgets)
+      ? { modelBudgets: candidate.modelBudgets } : {}),
     timeoutMs: finiteNumber(candidate.timeoutMs, defaults.timeoutMs, {
       min: 1,
       max: 1800000,
@@ -468,4 +472,40 @@ export function scaffoldSettings(): void {
   } catch {
     // best-effort; never crash extension load
   }
+}
+
+interface SemanticBudget {
+  maxOutputTokens?: number;
+  timeoutMs?: number;
+  recoveryOutputTokens?: number;
+  recoveryTimeoutMs?: number;
+}
+
+const museId = "muse-glimmer-1.5-30b-gsq-rco-iq3-xxs-vision";
+
+// Recovery applies to the next cut, never a second request beyond the current deadline.
+export function resolveSemanticBudget(base: SemanticCompactionSettings, id: string | undefined,
+  maxTokens: number, branch: unknown[]): SemanticCompactionSettings {
+  if (!id) return base;
+  const custom = base.modelBudgets;
+  const budget = custom && Object.hasOwn(custom, id) ? custom[id] : id === museId ? {
+    maxOutputTokens: Math.max(base.maxOutputTokens, 4096), timeoutMs: Math.max(base.timeoutMs, 300000),
+    recoveryOutputTokens: 6144, recoveryTimeoutMs: 450000,
+  } : undefined;
+  if (!budget || typeof budget !== "object") return base;
+  const valid = (value: number | undefined, fallback: number, limit: number) =>
+    value && Number.isSafeInteger(value) && value > 0 && value <= limit ? value : fallback;
+  let output = valid(budget.maxOutputTokens, base.maxOutputTokens, 32768);
+  let timeoutMs = valid(budget.timeoutMs, base.timeoutMs, 1800000);
+  const last = branch.findLast((e: any) => e?.type === "compaction") as {
+    details?: { compactor?: string; semanticCompaction?: { model?: string; status?: string; failureCode?: string };
+      updatePlan?: { outputTokens?: number } }
+  } | undefined;
+  const prior = last?.details?.semanticCompaction;
+  if (last?.details?.compactor === "pi-vcc" && prior?.model === id && prior.status === "failed" &&
+      prior.failureCode === "truncated" && (last.details.updatePlan?.outputTokens ?? 0) >= output) {
+    output = Math.max(output, valid(budget.recoveryOutputTokens, output, 32768));
+    timeoutMs = Math.max(timeoutMs, valid(budget.recoveryTimeoutMs, timeoutMs, 1800000));
+  }
+  return { ...base, timeoutMs, maxOutputTokens: maxTokens > 0 ? Math.min(output, maxTokens) : output };
 }

@@ -108,3 +108,17 @@ test("statistics name the last schema issue only when there is one", () => {
   expect(sessionStatistics([failed], settings)).toMatch(/Last schema issue\s+\/goals: one statement/);
   expect(sessionStatistics([failed, cut()], settings)).not.toContain("Last schema issue");
 });
+
+test("truncated footer shows actual last request, cap and fallback", () => {
+  const entry = cut("none");
+  const d = entry.details;
+  d.updatePlan = { schemaVersion: 1, mode: "full", outputTokens: 2000 };
+  d.report.semantic.failureCode = "truncated";
+  d.report.semanticAttempts.usageComplete = true;
+  d.report.semanticAttempts.attempts = [{ ...attempt(1, 2000), outcome: "request-failed",
+    failureCode: "truncated", finishReason: "length", schemaRepair: null }];
+  const notice = compactionNotice([entry])!;
+  expect(notice.text).toContain("Full failed truncated no memory");
+  expect(notice.text).toContain("VCC fallback");
+  expect(notice.text).toContain("2,000/2,000 tok");
+});
