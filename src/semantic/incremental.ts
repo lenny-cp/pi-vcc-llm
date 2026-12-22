@@ -71,7 +71,11 @@ export function updatePlan(branch: unknown[], lastGood: number, hasLifecycle: bo
   const successful = prior.filter(c => c.semanticCompaction?.status === "success");
   const review = successful.slice(-4);
   const periodic = review.length === 4 && review.every(c => c.updatePlan?.mode === "delta");
-  const delta = hasLifecycle && last?.semanticCompaction?.model === model && !periodic &&
+  // Reconcile after two consecutive failed deltas, even with mixed failure codes.
+  const failedDeltas = since.length >= 2 && since.slice(-2).every(c =>
+    c.updatePlan?.mode === "delta" && c.semanticCompaction?.status === "failed" &&
+    c.semanticCompaction.model === model);
+  const delta = !failedDeltas && hasLifecycle && last?.semanticCompaction?.model === model && !periodic &&
     code !== "schema-validation" && code !== "invalid-json";
   const nano = /^mistral[- ]5[- ]nano(?:[- ]|$)/i.test(model ?? "");
   return {

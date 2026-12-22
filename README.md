@@ -683,11 +683,23 @@ to tune a local model, add this property inside `semanticCompaction`.
       "maxOutputTokens": 4096,
       "timeoutMs": 300000,
       "recoveryOutputTokens": 6144,
-      "recoveryTimeoutMs": 450000
+      "recoveryTimeoutMs": 450000,
+      "reasoningEffort": "low"
     }
   }
 }
 ```
+
+With `disableThinking` enabled, `reasoningEffort` sets the semantic request's
+`chat_template_kwargs.reasoning_effort` for that exact ID. Choose a level
+the template supports (`low`, `medium`, `high` or `xhigh`). Omit this option
+for templates without effort control. The footer shows the final attempt's
+reasoning token count only when the provider reports it.
+
+Delta passes request a patch with changed items only. After two consecutive
+failed Delta passes for the same model, E04 requests a Full reconciliation
+on the next cut. The previous checkpoint remains available until a validated
+replacement is committed.
 
 If the last compaction on this branch used the same model and recorded
 `truncated` at or above the configured output budget, the next E04 pass uses

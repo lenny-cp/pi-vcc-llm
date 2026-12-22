@@ -27,6 +27,7 @@ export type SemanticCandidateDispositionV1 =
 export interface SemanticAttemptUsageV1 {
   promptTokens: number | null;
   completionTokens: number | null;
+  reasoningTokens?: number;
   totalTokens: number | null;
 }
 
@@ -76,7 +77,9 @@ const optionalCount = (value: unknown): number | null =>
 
 const sanitizeUsage = (value: unknown): SemanticAttemptUsageV1 => {
   const usage = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+  const reasoningTokens = optionalCount(usage.reasoningTokens);
   return {
+    ...(reasoningTokens !== null ? { reasoningTokens } : {}),
     promptTokens: optionalCount(usage.promptTokens),
     completionTokens: optionalCount(usage.completionTokens),
     totalTokens: optionalCount(usage.totalTokens),
@@ -250,6 +253,9 @@ export const readSemanticAttempts = (
       if (!(key in usageRecord)) return { status: "malformed" };
       const count = usageRecord[key];
       if (count !== null && optionalCount(count) === null) return { status: "malformed" };
+    }
+    if ("reasoningTokens" in usageRecord && optionalCount(usageRecord.reasoningTokens) === null) {
+      return { status: "malformed" };
     }
     parsed.push(attempt as unknown as SemanticAttemptV1);
   }

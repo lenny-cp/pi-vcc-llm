@@ -57,9 +57,16 @@ test("four deltas trigger reconciliation and repeated failures reduce input on t
   for (const code of ["timeout", "truncated"]) {
     const bad = event("delta", code);
     const plan = updatePlan([good, bad, bad], 0, true, settings, model);
-    expect(plan).toMatchObject({ ageBefore: 2, repeatedFailure: true, inputChars: 40000 });
+    expect(plan).toMatchObject({ mode: "full", reason: "reconcile", ageBefore: 2, repeatedFailure: true, inputChars: 40000 });
     if (code === "truncated") expect(plan.outputTokens).toBe(2000);
   }
+  const truncated = event("delta", "truncated");
+  const timeout = event("delta", "timeout");
+  expect(updatePlan([good, truncated], 0, true, settings, model).mode).toBe("delta");
+  expect(updatePlan([good, truncated, timeout], 0, true, settings, model).mode).toBe("full");
+  expect(updatePlan([good, truncated, timeout, event("full")], 3, true, settings, model).mode).toBe("delta");
+  timeout.details.semanticCompaction.model = "other";
+  expect(updatePlan([good, truncated, timeout], 0, true, settings, model).mode).toBe("delta");
   expect(updatePlan([good, event("delta", "schema-validation")], 0, true, settings, model).mode).toBe("full");
 });
 
@@ -82,6 +89,9 @@ test("50 consecutive passes use periodic snapshots, preserve evidence and recove
         const body = JSON.parse(String(init?.body));
         const snapshot = body.response_format.json_schema.name === "pi_vcc_semantic_memory";
         if (snapshot) full++;
+        expect(body.messages[0].content.includes("Update the previous memory")).toBe(snapshot);
+        expect(body.messages[0].content.includes("Omit unchanged categories")).toBe(!snapshot);
+        expect(body.messages[1].content.includes("only the delta patch")).toBe(!snapshot);
         if (i===3) {
           expect(body.messages[1].content).toContain("Missed during failure.");
           expect(body.messages[1].content).not.toContain("Work item 1.");

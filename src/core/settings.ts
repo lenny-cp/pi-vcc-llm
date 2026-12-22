@@ -475,6 +475,8 @@ export function scaffoldSettings(): void {
 }
 
 interface SemanticBudget {
+  /** Template-specific effort when disableThinking is requested. */
+  reasoningEffort?: "low" | "medium" | "high" | "xhigh";
   maxOutputTokens?: number;
   timeoutMs?: number;
   recoveryOutputTokens?: number;

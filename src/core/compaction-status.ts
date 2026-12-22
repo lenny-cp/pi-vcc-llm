@@ -46,6 +46,7 @@ function cutsOf(branch: unknown[]) {
     const issue = d.semanticCompaction?.schemaIssue;
     return [{ d, index, mode, state, report, plan, chars, max, over, near, tokens, missing,
       failed: status === "failed", failure: reason && failures.has(reason) ? reason : "failed",
+      lastReasoning: number(attempts?.at(-1)?.usage.reasoningTokens),
       lastOutput: output.at(-1), requests: attempts?.length, ms: number(d.preparationMs),
       issue: typeof issue === "string" ? issue.replace(/\s+/g, " ").slice(0, 160) : undefined }];
   });
@@ -69,6 +70,7 @@ function describe(cuts: Cut[], theme?: Theme) {
     .filter(Boolean).join(" ");
   const flags = [
     failed && "VCC fallback",
+    last.lastReasoning !== undefined && `last reasoning ${fmt(last.lastReasoning)} tok`,
     retry && `retry ${requests}/2`,
     repeated && "repeated",
     plan?.reducedInput && "reduced input",

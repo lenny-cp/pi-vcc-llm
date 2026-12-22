@@ -117,7 +117,9 @@ test("truncated footer shows actual last request, cap and fallback", () => {
   d.report.semanticAttempts.usageComplete = true;
   d.report.semanticAttempts.attempts = [{ ...attempt(1, 2000), outcome: "request-failed",
     failureCode: "truncated", finishReason: "length", schemaRepair: null }];
+  d.report.semanticAttempts.attempts[0].usage.reasoningTokens = 1350;
   const notice = compactionNotice([entry])!;
+  expect(notice.text).toContain("last reasoning 1,350 tok");
   expect(notice.text).toContain("Full failed truncated no memory");
   expect(notice.text).toContain("VCC fallback");
   expect(notice.text).toContain("2,000/2,000 tok");

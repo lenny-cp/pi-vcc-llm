@@ -66,6 +66,25 @@ describe("OpenAI-compatible semantic client", () => {
     ]);
   });
 
+  test("scopes template effort and retains only reported reasoning counts on truncation", async () => {
+    for (const [model, disableThinking, expected] of [
+      ["target", true, "low"], ["target", false, undefined], ["other", true, undefined],
+    ] as const) {
+      let body: any;
+      const call = requestSemanticCompletion({
+        settings: { ...settings, disableThinking, modelBudgets: { target: { reasoningEffort: "low" } } },
+        model, prompts,
+        fetchImpl: (async (_url, init) => {
+          body = JSON.parse(String(init?.body));
+          return Response.json({ choices: [{ finish_reason: "length" }],
+            usage: { completion_tokens: 80, completion_tokens_details: { reasoning_tokens: 42 } } });
+        }) as typeof fetch,
+      });
+      await expect(call).rejects.toMatchObject({ code: "truncated", usage: { completionTokens: 80, reasoningTokens: 42 } });
+      expect(body.chat_template_kwargs?.reasoning_effort).toBe(expected);
+    }
+  });
+
   test("bounds Mistral Nano reasoning and preserves Qwen4 and other model behavior", async () => {
     for (const [model, disableThinking, expectedEffort] of [
       ["qwen4-35b-a3b", true, "off"],

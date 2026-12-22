@@ -36,6 +36,12 @@ Each attempt is an object with the following fields (all required; use null for 
 
 A dispatched request is counted when the local HTTP transport invocation begins; a pre-dispatch abort/policy/context rejection is not a request. Count a transport failure after dispatch even when no HTTP response exists. A 200 response may produce candidate-rejected (e.g. empty-candidate); it is not an accepted memory. candidate-valid means passed structural/content gate, not evidence entailment. An append exception changes candidateDisposition to persistence-failed without rewriting the attempt's outcome. If an abort occurs between successful attempt and append, disposition rejected, report failure aborted. Legacy report.semantic.failureCode represents terminal hook outcome, not intermediate retry failures. Legacy report.semantic.httpRequests remains 0 for proven no-request paths and null otherwise; exact new count is in semanticAttempts.requestCount. Do not backfill fabricated counts into old reports.
 
+Optional `usage.reasoningTokens` records the provider's nonnegative integer
+`usage.completion_tokens_details.reasoning_tokens`. Absence means unknown.
+This detail is excluded from the three-count completeness test and must
+never be added to completion tokens as extra cost. No reasoning text is stored
+in the attempt report.
+
 Usage comes from the response's usage fields if present, including error responses with valid usage. Do not derive missing total from components in the canonical record; readers may separately compute known component sums. Do not assume total equals prompt+completion or that all reasoning is reported. Preserve inconsistent provider-reported values and flag inconsistency in evaluation. All totals across attempts must indicate incomplete coverage when any component is missing. Zero-request operations are known zero external cost; missing telemetry is unknown. A terminal failure must retain earlier retry-attempt observations. For canceled hooks with no persisted checkpoint, do not create a fake compaction; absence of telemetry is a coverage limitation.
 
 Example (synthetic): first request returns structured-output error, second produces valid candidate.

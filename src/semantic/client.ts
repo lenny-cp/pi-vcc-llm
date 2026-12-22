@@ -80,6 +80,7 @@ export interface SemanticUsageCounts {
   /** Provider-reported usage counts; null when missing/invalid. Never derived. */
   promptTokens: number | null;
   completionTokens: number | null;
+  reasoningTokens?: number;
   totalTokens: number | null;
 }
 
@@ -99,10 +100,13 @@ export const extractSemanticUsage = (payload: unknown): SemanticUsageCounts => {
   const usage = (payload as { usage?: unknown } | null | undefined)?.usage;
   if (typeof usage !== "object" || usage === null) return emptySemanticUsage();
   const counts = usage as Record<string, unknown>;
+  const details = counts.completion_tokens_details as { reasoning_tokens?: unknown } | undefined;
+  const reasoningTokens = usageCount(details?.reasoning_tokens);
   return {
     promptTokens: usageCount(counts.prompt_tokens),
     completionTokens: usageCount(counts.completion_tokens),
     totalTokens: usageCount(counts.total_tokens),
+    ...(reasoningTokens !== null ? { reasoningTokens } : {}),
   };
 };
 
@@ -204,6 +208,9 @@ export const requestSemanticCompletion = async (options: {
 
   try {
     const model = options.model ?? options.settings.model;
+    const budgets = options.settings.modelBudgets;
+    const effort = model && budgets && Object.hasOwn(budgets, model) ? budgets[model]?.reasoningEffort : undefined;
+    const templateEffort = effort && ["low", "medium", "high", "xhigh"].includes(effort) ? effort : undefined;
     const isQwen4 = model?.toLowerCase().startsWith("qwen4-") ?? false;
     // Basalt's Mistral 5 Nano always reasons, even at effort "none" (low).
     // Reserve most of the existing completion allowance for the JSON payload.
@@ -234,7 +241,10 @@ export const requestSemanticCompletion = async (options: {
           presence_penalty: 0,
           ...(options.settings.disableThinking
             ? {
-                chat_template_kwargs: { enable_thinking: false },
+                chat_template_kwargs: {
+                  enable_thinking: false,
+                  ...(templateEffort ? { reasoning_effort: templateEffort } : {}),
+                },
                 ...(isQwen4 ? { reasoning_effort: "off" } : {}),
                 ...(isMistralNano ? {
                   reasoning_effort: "none",
