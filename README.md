@@ -672,19 +672,29 @@ The default endpoint works with an OpenAI-compatible local server such as llama.
 
 **Per-model semantic budgets**
 
-For the exact ID `muse-glimmer-1.5-30b-gsq-rco-iq3-xxs-vision`, the built-in
-profile raises the output budget to at least 4,096 tokens and the deadline to
-at least 300 seconds. A truncated E04 pass at that budget raises the next
-compaction on the same branch and model to at least 6,144 tokens and 450 seconds.
-Success restores the normal profile. Pi's advertised model output limit caps
-both budgets. Recovery uses the next compaction and adds no immediate request.
-Other model IDs keep their existing settings.
+Optional entries under `semanticCompaction.modelBudgets` apply by exact model ID.
+Unlisted IDs keep their existing settings. Each field is optional. For example,
+to tune a local model, add this property inside `semanticCompaction`.
 
-Optional entries under `semanticCompaction.modelBudgets` replace built-in
-profiles by exact model ID. Use `maxOutputTokens`, `timeoutMs`,
-`recoveryOutputTokens` and `recoveryTimeoutMs` as positive integers.
-An empty object for the Muse ID restores global settings. On truncation the
-footer shows the last request's reported output and planned limit when available.
+```json
+{
+  "modelBudgets": {
+    "my-local-model": {
+      "maxOutputTokens": 4096,
+      "timeoutMs": 300000,
+      "recoveryOutputTokens": 6144,
+      "recoveryTimeoutMs": 450000
+    }
+  }
+}
+```
+
+If the last compaction on this branch used the same model and recorded
+`truncated` at or above the configured output budget, the next E04 pass uses
+the larger recovery limits. Success restores the normal budget. Pi's advertised
+output limit caps both budgets. Recovery adds no immediate request.
+On truncation the footer shows the last request's reported output and planned
+limit when available.
 
 The semantic request uses pi's currently active model ID. For the managed
 `local-inference-manager` provider, the active model must have a nonempty ID

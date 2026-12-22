@@ -117,7 +117,7 @@ export interface SummaryBudgetSettings {
 }
 
 export interface SemanticCompactionSettings {
-  /** Exact model IDs. An empty entry disables built-in tuning for this ID. */
+  /** Exact model IDs. Unspecified IDs inherit the global budget. */
   modelBudgets?: Record<string, SemanticBudget>;
   enabled: boolean;
   endpoint: string;
@@ -481,17 +481,12 @@ interface SemanticBudget {
   recoveryTimeoutMs?: number;
 }
 
-const museId = "muse-glimmer-1.5-30b-gsq-rco-iq3-xxs-vision";
-
 // Recovery applies to the next cut, never a second request beyond the current deadline.
 export function resolveSemanticBudget(base: SemanticCompactionSettings, id: string | undefined,
   maxTokens: number, branch: unknown[]): SemanticCompactionSettings {
   if (!id) return base;
   const custom = base.modelBudgets;
-  const budget = custom && Object.hasOwn(custom, id) ? custom[id] : id === museId ? {
-    maxOutputTokens: Math.max(base.maxOutputTokens, 4096), timeoutMs: Math.max(base.timeoutMs, 300000),
-    recoveryOutputTokens: 6144, recoveryTimeoutMs: 450000,
-  } : undefined;
+  const budget = custom && Object.hasOwn(custom, id) ? custom[id] : undefined;
   if (!budget || typeof budget !== "object") return base;
   const valid = (value: number | undefined, fallback: number, limit: number) =>
     value && Number.isSafeInteger(value) && value > 0 && value <= limit ? value : fallback;

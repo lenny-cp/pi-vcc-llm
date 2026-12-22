@@ -57,6 +57,26 @@ An isolated Pi 1.10.0 RPC replay of the December 21 14:00 UTC cut on Basalt with
 
 Frozen Pi 1.9.0 verification in an isolated Windows copy passed typecheck, 647 Bun tests (real-sessions excluded), 27 regression tests and the host lifecycle. LIM installed the pinned commit in dev-work-v5. A new Pi 1.10.0 RPC process registered both VCC commands alongside refine. Existing interactive processes require reload.
 
+## Development goal (2026-12-22) — adaptive semantic budgets
+
+A previously unseen model should reach a suitable output budget and deadline
+within a few compactions without a new extension release or a hand-written profile.
+Three Muse Glimmer 1.5 passes stopped at 2,000 tokens in 118–120 seconds.
+All three fell back to deterministic summaries and produced no fresh checkpoint.
+
+Current scope covers optional exact-ID overrides and bounded next-cut recovery
+after truncation. Automatic learning remains open.
+
+- Start from global defaults. Respect explicit operator limits and model capacity.
+- Use observed output, duration and finish reasons separately for Full and Delta.
+  Distinguish truncation from timeouts. Reduce budgets only after sustained
+  successful passes with spare capacity. Ignore missing usage when estimating demand.
+- Isolate observations by provider and model. Expose decisions and support reset.
+- Verify with replay and field sessions on previously unseen models. Compare
+  time to first fresh checkpoint, subsequent Delta success, fallback rate,
+  latency, token cost and memory quality against fixed budgets. Check that
+  switching models cannot carry over another model's budget.
+
 ## Next review
 
 Validate fresh memory across consecutive Mistral checkpoints and inspect task transitions against source evidence. Review timeouts and infeasible summaries separately. Confirm the selected host and exact E03 profile before acceptance. Keep E04 trial data separate from E03. Controlled comparisons belong to E05.
