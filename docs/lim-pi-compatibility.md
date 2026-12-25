@@ -1,8 +1,16 @@
-# V2 ÔÇö Pi SDK compatibility
+# V2 — Pi SDK compatibility
 
-## Active support policy (2026-12-10)
+## SDK baseline (2026-12-25)
 
-The operator selected Pi 1.9.0 as the active host and SDK baseline for E03. CI runs
+The 0.8.19 integration uses the upstream Pi 1.10.0 lock for development and offline CI.
+The fork keeps its version-aware host probe, E04 lifecycle checks and opt-in
+semantic settings. Changing these development pins does not update an installed
+Pi host or enable inference. Live acceptance still requires the selected runtime,
+profile and persisted branch history.
+
+## E03 baseline (2026-12-10)
+
+The operator selected Pi 1.9.0 as the active host and SDK baseline for E03. CI ran
 the exact root lock, typecheck, unit tests, regression tests and the Pi 1.9.0
 host lifecycle. The real-workload acceptance run must verify persistence on the
 selected ancestry and record the effective profile. Pi 1.5.0 and Pi 1.8.0 results

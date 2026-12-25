@@ -1,7 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { statSync, writeFileSync } from "fs";
-import { tmpdir } from "os";
-import { join, resolve } from "path";
+import { statSync } from "fs";
+import { resolve } from "path";
 import { compile, SEPARATOR, type CompileInput } from "../core/summarize";
 import {
   CODEX_CONTEXT_OVERFLOW_COMPACT_INSTRUCTION,
@@ -11,7 +10,7 @@ import {
   isCodexContextOverflowPending,
   isCodexOutputLimitError,
 } from "../core/codex-output-limit";
-import { loadSettings, getModelThreshold, resolveSemanticBudget, resolveSemanticEndpoint, type PiVccSettings } from "../core/settings";
+import { loadSettings, getModelThreshold, resolveSemanticBudget, resolveSemanticEndpoint, writeDebugSnapshot, type PiVccSettings } from "../core/settings";
 import { resolveContextBudget } from "../core/context-budget";
 import { planRetention } from "../core/adaptive-retention";
 import { buildFileIndex, type FileIndex } from "../core/file-index";
@@ -85,7 +84,7 @@ const computeMessageRange = (
 
 const dbg = (settings: PiVccSettings, data: Record<string, unknown>) => {
   if (!settings.debug) return;
-  try { writeFileSync(join(tmpdir(), "pi-vcc-debug.json"), JSON.stringify(data, null, 2)); } catch {}
+  writeDebugSnapshot(data);
 };
 
 const previewContent = (content: unknown): string => {

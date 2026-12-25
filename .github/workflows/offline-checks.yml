@@ -19,11 +19,11 @@ permissions:
 
 jobs:
   regression:
-    name: regression (Pi 1.9.0)
+    name: regression (Pi 1.10.0)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      PI1_EXPECTED_VERSION: '1.9.0'
+      PI1_EXPECTED_VERSION: '1.10.0'
     steps:
       - uses: actions/checkout@v5
         with:
