@@ -1,3 +1,4 @@
+import { nestedCallsOf, nestedSummary } from "./nested-calls";
 import type { Message } from "@earendil-works/pi-ai";
 import type { RenderedEntry } from "./render-entries";
 import { textOf, thinkingOf, toolCallsOf } from "./content";
@@ -274,6 +275,10 @@ const fullText = (msg: Message): string => {
   // Include thinking + toolCall arguments so recall can match against
   // model reasoning and tool invocations (e.g. a bash toolCall's command).
   let text = textOf(msg.content);
+  if (msg.role === "toolResult" && msg.toolName !== "fabric_exec" && msg.nestedCalls) {
+    const calls = nestedCallsOf(msg);
+    text += "\n" + nestedSummary(calls, !msg.nestedCalls.complete, calls.length);
+  }
   if (msg.role === "toolResult" && msg.toolName === "fabric_exec") {
     const nested = fabricOperationsOf((msg as any).details)
       .flatMap((operation) => [

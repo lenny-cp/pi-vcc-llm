@@ -1,4 +1,5 @@
-import type { NormalizedBlock, ToolResultIndex } from "../types";
+import { withNestedCalls } from "../core/nested-calls";
+import type { NormalizedBlock } from "../types";
 import { extractPath } from "../core/tool-args";
 
 export const FILE_WRITE_TOOLS = new Set([
@@ -215,7 +216,6 @@ export interface UnifiedExtractResult {
  */
 export const extractFileAndSymbolData = (
   blocks: NormalizedBlock[],
-  tri?: ToolResultIndex,
 ): UnifiedExtractResult => {
   const read = new Set<string>();
   const modified = new Set<string>();
@@ -231,9 +231,8 @@ export const extractFileAndSymbolData = (
   const fileSigs = new Map<string, { sigs: string[]; modified: boolean }>();
   const fileOrder: string[] = [];
 
-  for (let i = 0; i < blocks.length; i++) {
-    const b = blocks[i];
-    if (b.kind !== "tool_call") continue;
+  for (const b of withNestedCalls(blocks)) {
+    if (b.kind !== "tool_call" || b.result?.isError) continue;
     const p = extractPath(b.args);
     if (!p) continue;
 
@@ -284,17 +283,9 @@ export const extractFileAndSymbolData = (
       }
     }
 
-    // Extract from tool_result (shared look-ahead via index)
     if (isRead || isWrite) {
-      const r = tri ? tri.get(i) : (() => {
-        for (let j = i + 1; j < Math.min(blocks.length, i + 4); j++) {
-          const b2 = blocks[j];
-          if (b2.kind === "tool_result") return b2 as Extract<NormalizedBlock, { kind: "tool_result" }>;
-        }
-        return null;
-      })();
-
-      if (r && r.text && !r.isError) {
+      const r = b.result;
+      if (r?.text) {
         const resultText = r.text;
 
         // Parse symbols once — 200 lines covers all three extractors' needs

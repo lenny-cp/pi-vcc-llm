@@ -23,6 +23,10 @@ Verified native algorithmic compaction, Pi-owned system/tool checkpoints, post-c
 
 Run `bun run test:host` for the offline real-host load, native codemode/nested-call, module-identity and reload checks. Set `PI1_HOST_PACKAGE` to an installed Pi package directory to test that host explicitly; add `PI1_HOST_ENTRY=bundle` to check the bundled CLI runtime's constructors.
 
+## E05 core changes
+
+See the [E05 behavior and replay results](docs/lim-e05-core.md). Calls are paired with results by ID and tool name within one assistant response. The file index distinguishes failed writes from confirmed changes. Codemode summaries use recorded nested operations, flag incomplete traces and preserve their individual outcomes.
+
 ## Demo
 
 ![pi-vcc demo](./demo.gif)
@@ -207,7 +211,7 @@ pi-vcc is one of four compaction approaches in the AI coding-agent ecosystem. He
 - **Scoped recall** — default search is active lineage; use `scope:"all"` for all lineages, or `scope:"compaction:N"` / `scope:"compaction:latest"` to search within a specific compaction segment's original messages
 - **Priority error tags** — outstanding context items tagged `[ERROR]`, `[WARN]`, `[INFO]`, `[RESOLVED]` for urgency at a glance
 - **Metadata footer** — each compaction summary ends with timestamp, compression ratio, and message range
-- **Compaction counter** — the post-compaction notification reports the ordinal of the just-completed compaction (e.g. `"3rd compaction"`), counted from pi-vcc compaction entries in the session file so it lines up with `scope:"compaction:N"`
+- **Compaction counter** — status shows branch statistics. Use `scope:"compaction:latest"` to recall the latest active cut.
 - **Cache-friendly ordering** — stable sections (goal, preferences, files, commits, anchors) come first; volatile sections (outstanding context, earlier turns, current status) come last, maximizing prompt-cacheable prefix across compactions
 - **Adaptive recall view** — search results grouped by conversation segments (turns) with match indicators (`>`) and context preservation, so the agent sees the conversational structure around each match
 - **Regex search** — `vcc_recall` supports regex patterns (`hook|inject`, `fail.*build`) and OR-ranked multi-word queries
@@ -458,11 +462,11 @@ vcc_recall({ query: "auth token", page: 2 })                           // pagina
 vcc_recall({ query: "hook|inject" })                                    // regex pattern
 vcc_recall({ query: "fail.*build" })                                    // regex pattern
 vcc_recall({ query: "auth token", scope: "all" })                      // search all lineages
-vcc_recall({ query: "race condition", scope: "compaction:2" })         // search within compaction #2's segment
+vcc_recall({ query: "race condition", scope: "compaction:2" })         // search the third recorded VCC cut (index 2)
 vcc_recall({ query: "design rationale", scope: "compaction:latest" })  // search most recent compaction segment
 ```
 
-Compaction-scoped search targets only the original messages that were summarized by that compaction cycle. This lets you drill into specific conversation segments without sifting through unrelated chat.
+The tool and slash command restrict compaction search to the stored message range on the active branch. Numeric cut indices are zero-based across the session. `latest` selects the last VCC cut on the active branch. Branch lookup failure returns no branch history. Only `scope:all` includes other branches. Shell commands excluded with `!!` keep their positions but stay hidden in recall.
 
 Manual slash command:
 
@@ -482,16 +486,16 @@ vcc_recall({ scope: "all" })  // browse recent entries across all lineages
 
 ### Expand
 
-Returns full untruncated content for specific indices found via search:
+Expand specific indices found via search. The complete reply, including headers and any truncation notice, is limited to 50 KiB of UTF-8 text.
 
 ```
 vcc_recall({ expand: [41, 42] })                 // active-lineage expand
 vcc_recall({ expand: [41, 42], scope: "all" })   // expand across all lineages
 ```
 
-Typical workflow: **search → find relevant entry indices → expand those indices for full content**.
+Search first, then expand the relevant entry indices.
 
-> Some tool results are truncated by Pi core at save time. `expand` returns everything in the JSONL but can't recover what Pi already cut.
+> Pi can truncate tool results when saving. Expansion cannot recover omitted data.
 
 ## Performance
 

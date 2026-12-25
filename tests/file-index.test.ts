@@ -43,3 +43,17 @@ test("legacy file section migrates without growing again on merge", () => {
   expect(summary).toContain("a, b.ts");
   expect(summary).not.toContain("+recall:");
 });
+
+test("E04 keeps individual outcomes across reused IDs and out-of-order results", () => {
+  const write = (id: string, path: string) => ({ type: "toolCall", name: "edit", id, arguments: { path } });
+  const result = (id: string, failed: boolean) => pair("edit", id, "done", failed)[1];
+  const messages = [
+    { role: "assistant", content: [write("a", "first.ts"), write("b", "other.ts")] },
+    result("b", false), result("a", true),
+    { role: "assistant", content: [write("a", "last.ts")] }, result("a", false),
+  ];
+  expect(cut([], messages).details.fileIndex.events).toEqual([
+    { path: "first.ts", op: "attempted" }, { path: "other.ts", op: "changed" },
+    { path: "last.ts", op: "changed" },
+  ]);
+});

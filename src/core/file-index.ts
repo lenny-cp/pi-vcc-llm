@@ -1,3 +1,4 @@
+import { withNestedCalls } from "./nested-calls";
 import { createHash } from "node:crypto";
 import type { Message } from "@earendil-works/pi-ai";
 import type { NormalizedBlock } from "../types";
@@ -86,22 +87,22 @@ export function buildFileIndex(branch: unknown[], blocks: NormalizedBlock[], mes
       }
     }
   }
-  const results = new Map(messages.flatMap(m => m.role === "toolResult" ? [[m.toolCallId, m] as const] : []));
-  for (const b of blocks) {
+  for (const b of withNestedCalls(blocks)) {
     if (b.kind !== "tool_call") continue;
     const raw = extractPath(b.args);
     if (!raw) continue;
     const path = sanitize(raw).replace(/\n/g, " ").trim();
     if (!path) continue;
-    const msg = messages[b.sourceIndex ?? -1];
-    const call = msg?.role === "assistant" && Array.isArray(msg.content)
-      ? msg.content.find(p => p.type === "toolCall" && p.name === b.name && p.arguments === b.args) : undefined;
-    const result = call?.type === "toolCall" ? results.get(call.id) : undefined;
+    const result = b.result;
     if (FILE_WRITE_TOOLS.has(b.name)) {
       events.push({ path, op: result?.isError === false ? "changed" : "attempted" });
     } else if (FILE_READ_TOOLS.has(b.name)) {
       if (result?.isError) continue;
-      const text = result && textOf(result.content);
+      // Preserve the original fingerprint for direct reads. A nested call
+      // has no individual output and cannot inherit the script's text.
+      const rawResult = messages[result?.sourceIndex ?? -1];
+      const text = rawResult?.role === "toolResult" && rawResult.toolName === b.name
+        ? textOf(rawResult.content) : result?.text;
       const range = [b.args.offset ?? 1, b.args.limit ?? "end"].map(v =>
         typeof v === "number" && Number.isSafeInteger(v) ? v : v === "end" ? v : "?").join(":");
       events.push({ path, op: "read", ...(text ? { range,
