@@ -97,6 +97,7 @@ describe("pi-fabric nested operations", () => {
         kind: "tool_call",
         name: "read",
         args: { path: "src/index.ts" },
+        result: { kind: "tool_result", name: "read", text: "export const value = 1;", isError: false, sourceIndex: 0 },
         sourceIndex: 0,
       },
       {
@@ -110,6 +111,7 @@ describe("pi-fabric nested operations", () => {
         kind: "tool_call",
         name: "edit",
         args: { path: "src/index.ts", oldText: "1", newText: "2" },
+        result: { kind: "tool_result", name: "edit", text: "old text not found", isError: true, sourceIndex: 0 },
         sourceIndex: 0,
       },
       {
@@ -139,7 +141,8 @@ describe("pi-fabric nested operations", () => {
         message,
       ],
     });
-    expect(summary).toContain("Modified: src/index.ts");
+    expect(summary).not.toContain("Modified: src/index.ts");
+    expect(summary).toContain("[ERROR] [edit] old text not found");
     expect(summary).toContain("Read: src/index.ts");
 
     const rendered = [renderMessage(message, 0)];

@@ -1,10 +1,15 @@
 import type { Message } from "@earendil-works/pi-ai";
 import type { NormalizedBlock } from "../types";
 import { textOf } from "./content";
+import { nestedCallsOf } from "./nested-calls";
 import { sanitize } from "./sanitize";
 import { fabricOperationsOf, fabricResultText } from "./fabric-trace";
 
-const normalizeOne = (msg: Message, msgIndex: number): NormalizedBlock[] => {
+type Call = Extract<NormalizedBlock, { kind: "tool_call" }>;
+
+// One assistant batch at a time. Providers may reuse IDs or return parallel
+// calls out of order. Never pair by proximity or across a new user turn.
+const normalizeOne = (msg: Message, msgIndex: number, pending: Map<string, Call[]>): NormalizedBlock[] => {
   if (msg.role === "user") {
     const blocks: NormalizedBlock[] = [];
     const text = sanitize(textOf(msg.content));
@@ -20,6 +25,7 @@ const normalizeOne = (msg: Message, msgIndex: number): NormalizedBlock[] => {
   }
 
   if ((msg as any).role === "bashExecution") {
+    if ((msg as any).excludeFromContext) return [];
     const cmd = (msg as any).command ?? "";
     const out = (msg as any).output ?? "";
     const exit = (msg as any).exitCode;
@@ -27,28 +33,36 @@ const normalizeOne = (msg: Message, msgIndex: number): NormalizedBlock[] => {
   }
 
   if (msg.role === "toolResult") {
-    const blocks: NormalizedBlock[] = [{
-      kind: "tool_result",
+    const result = {
+      kind: "tool_result" as const,
       name: msg.toolName,
       text: sanitize(textOf(msg.content)),
       isError: msg.isError,
       sourceIndex: msgIndex,
-    }];
+    };
+    const blocks: NormalizedBlock[] = [result];
+    const waiting = pending.get(msg.toolCallId);
+    const at = waiting?.findIndex(c => c.name === msg.toolName) ?? -1;
+    if (waiting && at >= 0) {
+      const [call] = waiting.splice(at, 1);
+      call.result = result;
+      if (msg.toolName !== "fabric_exec") {
+        const nested = nestedCallsOf(msg);
+        if (nested.length) call.nested = nested;
+        if (msg.nestedCalls?.complete === false) call.incomplete = true;
+      }
+    }
     if (msg.toolName === "fabric_exec") {
       for (const operation of fabricOperationsOf((msg as any).details)) {
-        blocks.push({
-          kind: "tool_call",
-          name: operation.name,
-          args: operation.args,
-          sourceIndex: msgIndex,
-        });
-        blocks.push({
-          kind: "tool_result",
-          name: operation.name,
+        const child = {
+          kind: "tool_result" as const, name: operation.name,
           text: sanitize(fabricResultText(operation)),
-          isError: operation.outcome !== "succeeded",
-          sourceIndex: msgIndex,
-        });
+          isError: operation.outcome !== "succeeded", sourceIndex: msgIndex,
+        };
+        blocks.push({
+          kind: "tool_call", name: operation.name, args: operation.args,
+          sourceIndex: msgIndex, result: child,
+        }, child);
       }
     }
     return blocks;
@@ -72,12 +86,20 @@ const normalizeOne = (msg: Message, msgIndex: number): NormalizedBlock[] => {
           sourceIndex: msgIndex,
         });
       } else if (part.type === "toolCall") {
-        blocks.push({
+        const call: Call = {
           kind: "tool_call",
           name: part.name,
           args: part.arguments,
           sourceIndex: msgIndex,
-        });
+        };
+        blocks.push(call);
+        if (msg.stopReason === "aborted" || msg.stopReason === "error") {
+          call.result = { text: "", isError: true };
+        } else if (part.id) {
+          const waiting = pending.get(part.id) ?? [];
+          waiting.push(call);
+          pending.set(part.id, waiting);
+        }
       }
     }
     return blocks;
@@ -86,7 +108,10 @@ const normalizeOne = (msg: Message, msgIndex: number): NormalizedBlock[] => {
   return [];
 };
 
-export const normalize = (messages: Message[]): NormalizedBlock[] =>
-  messages.flatMap((msg, i) => normalizeOne(msg, i));
-
-
+export const normalize = (messages: Message[]): NormalizedBlock[] => {
+  const pending = new Map<string, Call[]>();
+  return messages.flatMap((msg, i) => {
+    if (msg.role === "assistant" || msg.role === "user") pending.clear();
+    return normalizeOne(msg, i, pending);
+  });
+};

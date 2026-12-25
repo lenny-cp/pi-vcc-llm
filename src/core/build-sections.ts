@@ -1,4 +1,4 @@
-import type { NormalizedBlock, ToolResultIndex } from "../types";
+import type { NormalizedBlock } from "../types";
 import { clip, clipSentence, firstLine, nonEmptyLines } from "./content";
 import type { SectionData } from "../sections";
 import { extractGoals } from "../extract/goals";
@@ -8,34 +8,21 @@ import { extractPreferences, dedupPreferencesAgainstGoals } from "../extract/pre
 import { extractCommits, formatCommits } from "../extract/commits";
 import { buildBriefSections, identifyTurns, sectionsToTranscript, stringifyBrief } from "./brief";
 
-/**
- * Build a one-time look-ahead index: for each tool_call block, find the
- * nearest tool_result block that follows it (within +3 positions).
- *
- * Without this, files.ts / symbol-changes.ts / type-catalog.ts each scan
- * forward independently — tripling the look-ahead cost and the regex parsing
- * of tool results. The index collapses that to a single O(n) pre-scan.
- */
-const buildToolResultIndex = (blocks: NormalizedBlock[]): ToolResultIndex => {
-  const map = new Map<number, Extract<NormalizedBlock, { kind: "tool_result" }>>();
-  for (let i = 0; i < blocks.length; i++) {
-    if (blocks[i].kind !== "tool_call") continue;
-    for (let j = i + 1; j < Math.min(blocks.length, i + 4); j++) {
-      if (blocks[j].kind === "tool_result") {
-        map.set(i, blocks[j] as Extract<NormalizedBlock, { kind: "tool_result" }>);
-        break;
-      }
+// Legacy callers can supply adjacent blocks without message indices.
+// Normalized Pi calls already carry their own result, or remain unmatched.
+function linkLegacyBlocks(blocks: NormalizedBlock[]): NormalizedBlock[] {
+  return blocks.map((b, i) => {
+    const next = blocks[i + 1];
+    if (b.kind === "tool_call" && b.sourceIndex === undefined && !b.result &&
+        next?.kind === "tool_result" && next.sourceIndex === undefined && b.name === next.name) {
+      return { ...b, result: next };
     }
-  }
-  return {
-    get: (callIndex: number) => map.get(callIndex) ?? null,
-  };
-};
+    return b;
+  });
+}
 
 interface BuildSectionsInput {
   blocks: NormalizedBlock[];
-  /** Pre-built tool-call → tool-result look-ahead index. Built once, shared across extractors. */
-  toolResultIndex?: ToolResultIndex;
   /** Files changed outside edit/write calls (bash, scripts), listed under Modified. */
   extraModified?: string[];
 }
@@ -110,28 +97,14 @@ const isRepeatedFailureResolved = (
   }
 
   if (failure.kind !== "tool_result" || !failure.isError) return false;
-  let failedCall: Extract<NormalizedBlock, { kind: "tool_call" }> | undefined;
-  for (let index = failureIndex - 1; index >= Math.max(0, failureIndex - 3); index--) {
-    const candidate = tail[index];
-    if (candidate.kind === "tool_call" && candidate.name === failure.name) {
-      failedCall = candidate;
-      break;
-    }
-  }
-  if (!failedCall) return false;
+  const failedCall = tail.find(b => b.kind === "tool_call" && b.result === failure);
+  if (failedCall?.kind !== "tool_call") return false;
   const failedPath = extractPath(failedCall.args);
-
-  for (let index = failureIndex + 1; index < tail.length; index++) {
-    const candidate = tail[index];
-    if (candidate.kind !== "tool_call" || candidate.name !== failedCall.name) continue;
-    if (failedPath && extractPath(candidate.args) !== failedPath) continue;
-    for (let resultIndex = index + 1; resultIndex <= Math.min(index + 3, tail.length - 1); resultIndex++) {
-      const result = tail[resultIndex];
-      if (result.kind === "tool_result" && result.name === candidate.name) {
-        if (!result.isError) return true;
-        break;
-      }
-    }
+  for (const candidate of tail.slice(failureIndex + 1)) {
+    if (candidate.kind !== "tool_call" || candidate.name !== failedCall.name ||
+        candidate.result?.isError !== false) continue;
+    if (failedPath ? extractPath(candidate.args) === failedPath
+      : JSON.stringify(candidate.args) === JSON.stringify(failedCall.args)) return true;
   }
   return false;
 };
@@ -189,17 +162,10 @@ const extractOutstandingContext = (blocks: NormalizedBlock[]): string[] => {
     if (b.kind === "tool_result" && (b.name === "grep" || b.name === "Grep" || b.name === "Glob" || b.name === "glob")) {
       const trimmed = b.text.trim();
       if (EMPTY_RESULT_RE.test(trimmed) || trimmed === "") {
-        const prevIdx = tail.slice(0, bi).findLastIndex(
-          (p) => p.kind === "tool_call" && (p.name === "grep" || p.name === "Grep" || p.name === "Glob" || p.name === "glob")
-        );
-        let pattern = "";
-        if (prevIdx >= 0) {
-          const pc = tail[prevIdx];
-          if (pc.kind === "tool_call") {
-            pattern = (pc.args.pattern ?? pc.args.query ?? pc.args.glob ?? "") as string;
-            if (pattern) pattern = ` "${clip(pattern, 60)}"`;
-          }
-        }
+        const call = tail.find(p => p.kind === "tool_call" && p.result === b);
+        const args = call?.kind === "tool_call" ? call.args : {};
+        const raw = args.pattern ?? args.query ?? args.glob;
+        const pattern = typeof raw === "string" && raw ? ` "${clip(raw, 60)}"` : "";
         push(`[no matches] ${b.name}${pattern}`);
         continue;
       }
@@ -247,7 +213,7 @@ const extractOutstandingContext = (blocks: NormalizedBlock[]): string[] => {
   const editPositions = new Map<number, Set<string>>();
   for (let i = 0; i < tail.length; i++) {
     const b = tail[i];
-    if (b.kind === "tool_call" && FILE_EDIT_TOOLS.has(b.name)) {
+    if (b.kind === "tool_call" && !b.result?.isError && FILE_EDIT_TOOLS.has(b.name)) {
       const path = extractPath(b.args);
       if (path) {
         if (!editPositions.has(i)) editPositions.set(i, new Set());
@@ -325,15 +291,8 @@ const formatTypeCatalogFromUnified = (data: import("../extract/shared-symbols").
 };
 
 export const buildSections = (input: BuildSectionsInput): SectionData => {
-  const { blocks } = input;
-  // Build tool-call → tool-result look-ahead index once, share across extractors.
-  const tri = input.toolResultIndex ?? buildToolResultIndex(blocks);
-
-  // Single-pass file and symbol extraction — replaces the triple-redundant
-  // scan that extractFiles / extractSymbolChanges / extractTypeCatalog each
-  // performed independently, each re-scanning the same tool results with
-  // overlapping regex patterns.
-  const fileAndSymbols = extractFileAndSymbolData(blocks, tri);
+  const blocks = linkLegacyBlocks(input.blocks);
+  const fileAndSymbols = extractFileAndSymbolData(blocks);
   for (const p of input.extraModified ?? []) fileAndSymbols.fileActivity.modified.add(p);
 
   const briefSections = buildBriefSections(blocks);
