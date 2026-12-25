@@ -1,3 +1,4 @@
+import { nestedSummary } from "./nested-calls";
 import type { NormalizedBlock } from "../types";
 import { clip, firstLine } from "./content";
 import { extractPath } from "./tool-args";
@@ -186,7 +187,9 @@ export const buildBriefSections = (blocks: NormalizedBlock[]): BriefLine[] => {
         // Skip malformed tool calls from streaming providers (empty name / fragmented args).
         if (!b.name || b.name.trim() === "") break;
         const ref = b.sourceIndex != null ? ` (#${b.sourceIndex})` : "";
-        const summary = (b.result?.isError ? "[failed] " : "") + toolOneLiner(b.name, b.args) + ref;
+        const actions = nestedSummary(b.nested ?? [], !!b.incomplete, 4);
+        const summary = (b.result?.isError ? "[failed] " : "") + toolOneLiner(b.name, b.args)
+          + (actions ? ": " + actions : "") + ref;
         push("[assistant]", summary);
         break;
       }

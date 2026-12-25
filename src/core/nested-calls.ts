@@ -1,4 +1,6 @@
 import type { NestedCall, NormalizedBlock } from "../types";
+import { clip } from "./content";
+import { extractPath } from "./tool-args";
 import { sanitize } from "./sanitize";
 
 /**
@@ -50,3 +52,17 @@ export const withNestedCalls = (blocks: NormalizedBlock[], forCommits = false): 
       result: n.status ? { text: sanitize(n.error ?? ""), isError: true } : succeeded,
     }))];
   });
+
+/** Only include action metadata, never file bodies or the whole script. */
+export function nestedSummary(calls: NestedCall[], incomplete: boolean, limit: number): string {
+  const clean = (text: string) => sanitize(text).replace(/\s+/g, " ").trim();
+  const labels = calls.slice(0, limit).map(call => {
+    const target = extractPath(call.args) ?? call.args.command ?? call.args.query;
+    const value = typeof target === "string" ? clip(clean(target), 100) : "";
+    const status = call.status ? ` [${call.status}]` : "";
+    return clip(clean(call.name), 48) + (value ? ` "${value}"` : "") + status;
+  });
+  if (calls.length > limit) labels.push(`+${calls.length - limit} more`);
+  if (incomplete) labels.push("[partial trace]");
+  return labels.join(", ");
+}
