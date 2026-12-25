@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
+import { mkdirSync } from "fs";
+import { atomicWriteFile, readJsonConfig, updateJsonConfig } from "./config-file";
 import { dirname, join } from "path";
 import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { resolveConfiguredThreshold } from "./context-budget";
@@ -66,7 +67,7 @@ export interface PiVccSettings {
    * falls back to pi core's default LLM-based compaction.
    */
   overrideDefaultCompaction: boolean;
-  /** Write pi-vcc-debug.json to the system temporary directory on each compaction. */
+  /** Write a debug snapshot alongside the active config on each compaction. */
   debug: boolean;
   /**
    * Per-model compaction thresholds. Keys are matched against
@@ -383,7 +384,7 @@ export function resolveTriggerTokens(
 
 const readJson = (path: string): Record<string, unknown> | null => {
   try {
-    return JSON.parse(readFileSync(path, "utf-8"));
+    return readJsonConfig(path) ?? null;
   } catch {
     return null;
   }
@@ -417,7 +418,7 @@ export function isPiCoreCompactionEnabled(projectCwd?: string): boolean {
 
 export function loadSettings(): LoadedPiVccSettings {
   const parsed = readJson(settingsPath());
-  if (!parsed || typeof parsed !== "object") {
+  if (!parsed) {
     return {
       ...DEFAULT_SETTINGS,
       semanticCompaction: { ...DEFAULT_SEMANTIC_COMPACTION_SETTINGS },
@@ -443,34 +444,42 @@ export function loadSettings(): LoadedPiVccSettings {
 /**
  * Ensure the pi-vcc config file (default ~/.pi/agent/pi-vcc-config.json) exists with default keys.
  * - File missing → create with full default block.
- * - File exists but invalid JSON → no-op (don't clobber user file).
- * - File exists and valid → fill in missing default keys, preserve existing values.
+ * - Invalid JSON or non-object → no-op (don't clobber user file).
+ * - Valid object → fill in missing default keys, preserve existing values.
  */
 export function scaffoldSettings(): void {
   try {
-    const path = settingsPath();
-    const dir = dirname(path);
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    updateJsonConfig(settingsPath(), (parsed) => {
+      if (parsed === undefined) return { ...DEFAULT_SETTINGS };
 
-    if (!existsSync(path)) {
-      writeFileSync(path, `${JSON.stringify(DEFAULT_SETTINGS, null, 2)}\n`);
-      return;
-    }
-
-    const parsed = readJson(path);
-    if (!parsed || typeof parsed !== "object") return; // don't clobber
-
-    let changed = false;
-    const next: Record<string, unknown> = { ...parsed };
-    for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
-      if (!(key in next)) {
-        next[key] = value;
-        changed = true;
+      let changed = false;
+      const next = { ...parsed };
+      for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
+        if (!(key in next)) {
+          next[key] = value;
+          changed = true;
+        } else if (
+          typeof next[key] !== typeof value ||
+          next[key] === null || Array.isArray(next[key])
+        ) {
+          return undefined; // don't rewrite invalid settings
+        }
       }
-    }
-    if (changed) writeFileSync(path, `${JSON.stringify(next, null, 2)}\n`);
+      return changed ? next : undefined;
+    });
   } catch {
     // best-effort; never crash extension load
+  }
+}
+
+/** Debug snapshots are disposable and last-writer-wins, not shared config. */
+export function writeDebugSnapshot(data: Record<string, unknown>): void {
+  try {
+    const path = `${settingsPath()}.debug.json`;
+    mkdirSync(dirname(path), { recursive: true });
+    atomicWriteFile(path, JSON.stringify(data, null, 2), 0o600);
+  } catch {
+    // best-effort; never interrupt compaction
   }
 }
 

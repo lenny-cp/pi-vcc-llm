@@ -49,6 +49,28 @@ describe("vcc_recall scope", () => {
     }
   });
 
+  it("omits excluded shell commands from recall without renumbering visible messages", async () => {
+    const { dir, file } = makeSession();
+    try {
+      const tool = register();
+      const shell = (id: string, value: string, excludeFromContext: boolean) => ({
+        type: "message", id,
+        message: { role: "bashExecution", command: "echo " + value, output: value, exitCode: 0, excludeFromContext },
+      });
+      writeFileSync(file, [shell("m1", "hidden-output", true), shell("m2", "visible-output", false)]
+        .map(e => JSON.stringify(e)).join("\n") + "\n");
+      for (const scope of ["lineage", "all"]) {
+        expect(await invoke(tool, file, { scope })).not.toContain("hidden-output");
+        expect(await invoke(tool, file, { scope, query: "hidden-output" })).toContain("No matches");
+        expect(await invoke(tool, file, { scope, expand: [0] })).toContain("Cannot expand");
+      }
+      expect(await invoke(tool, file, { scope: "all", expand: [1] })).toMatch(/#1[\s\S]*visible-output/);
+      expect(await invoke(tool, file, { scope: "all", query: "visible-output" })).toContain("#1");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("keeps expand strict by default but allows off-lineage expand with scope all", async () => {
     const { dir, file } = makeSession();
     try {
