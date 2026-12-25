@@ -1,6 +1,6 @@
 # LIM / VCC development roadmap
 
-Status (2026-12-21): E04 A–I installed for a dev-work-v5 field trial. Formal acceptance remains open.
+Status (2026-12-25) — E05 A–C are under review against 33da263. E04 A–I remain in field trial. Real-engine acceptance is open.
 
 ## Source of truth
 
