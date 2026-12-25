@@ -29,7 +29,10 @@ export const loadAllMessages = (
 
     const allowed = (!allowedEntryIds || allowedEntryIds.has(e.id)) &&
       (!entryFilter || entryFilter(messageIndex));
-    if (allowed) {
+    // Pi omits !! shell commands from model context. Keep their global
+    // positions reserved so later #N references still point to the same entry.
+    const excluded = e.message.role === "bashExecution" && e.message.excludeFromContext;
+    if (allowed && !excluded) {
       rendered.push(renderMessage(e.message, messageIndex, full));
       rawMessages.push(e.message);
     }
