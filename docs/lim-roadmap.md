@@ -66,8 +66,9 @@ within a few compactions without a new extension release or a hand-written profi
 Three Muse Glimmer 1.5 passes stopped at 2,000 tokens in 118–120 seconds.
 All three fell back to deterministic summaries and produced no fresh checkpoint.
 
-Current scope covers optional exact-ID overrides and bounded next-cut recovery
-after truncation. Automatic learning remains open.
+The baseline covers exact-ID overrides and bounded next-cut recovery.
+[E06](lim-e06-budgets.md) adds opt-in branch-local learning at 9b0672b and
+separate audit counters at a47a303. Controlled real-model testing remains open.
 
 - Start from global defaults. Respect explicit operator limits and model capacity.
 - Use observed output, duration and finish reasons separately for Full and Delta.
