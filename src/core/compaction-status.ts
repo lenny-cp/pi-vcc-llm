@@ -1,3 +1,4 @@
+import type { BudgetHost } from "./semantic-budget";
 import type { PiVccCompactionDetails as Details } from "../details";
 import { committedCheckpoints } from "../semantic/memory";
 import { updatePlan } from "../semantic/incremental";
@@ -115,10 +116,17 @@ function nextInput(branch: unknown[], last: Cut) {
   }
 }
 
-export function sessionStatistics(branch: unknown[], settings: SemanticCompactionSettings, model?: string, theme?: Theme) {
+export function sessionStatistics(branch: unknown[], settings: SemanticCompactionSettings, model?: string, theme?: Theme, host?: BudgetHost) {
   const cuts = cutsOf(branch);
   const last = cuts.at(-1);
-  if (!last) return "pi-vcc · No VCC compactions on the active branch yet.";
+  const snapshot = committedCheckpoints(branch, true).next().value;
+  const plan = settings.enabled && settings.lifecycle && settings.incremental
+    ? updatePlan(branch, snapshot?.index ?? -1, !!snapshot?.active, settings, model, host) : undefined;
+  const budget = plan?.adaptiveBudget;
+  const preview = budget && plan
+    ? `${fmt(plan.outputTokens)} tok / ${fmt(budget.timeoutMs)} ms · ${budget.reason} · ${budget.observations} prior` : "";
+  if (!last) return "pi-vcc · No VCC compactions on the active branch yet." +
+    (preview ? "\nNext Full budget        " + preview : "");
   const stats = describe(cuts, theme);
   const count = (state: string) => cuts.filter(c => c.state === state).length;
   const fresh = count("fresh");
@@ -130,10 +138,8 @@ export function sessionStatistics(branch: unknown[], settings: SemanticCompactio
   const known = cuts.reduce((n,c) => n+(c.requests ?? 0), 0) - missing;
   const untracked = cuts.filter(c => c.state !== "deterministic" && c.requests === undefined).length;
   const output = known ? fmt(sum) + " tok" : missing || untracked ? "unknown" : "0 tok";
-  const snapshot = committedCheckpoints(branch, true).next().value;
   const snapshots = Array.from(committedCheckpoints(branch, false)).length;
-  const next = !settings.enabled ? "deterministic" : !settings.lifecycle || !settings.incremental ? "Full" :
-    updatePlan(branch, snapshot?.index ?? -1, !!snapshot?.active, settings, model).mode === "delta" ? "Δ" : "Full";
+  const next = !settings.enabled ? "deterministic" : plan?.mode === "delta" ? "Δ" : "Full";
   const nextTokens = nextInput(branch, last);
   const percent = last.max && last.chars != null ? " (" + (100 * last.chars / last.max).toFixed(1) + "%)" : "";
   const row = (key: string, value: string | number) => key.padEnd(24) + value;
@@ -161,5 +167,6 @@ export function sessionStatistics(branch: unknown[], settings: SemanticCompactio
     row("Last update", [stats.headline, ...stats.flags, stats.output].filter(Boolean).join(" · ")),
     ...(last.issue ? [row("Last schema issue", last.issue)] : []),
     row("Next planned update", next),
+    ...(preview ? [row("Next semantic budget", preview)] : []),
   ].join("\n");
 }
