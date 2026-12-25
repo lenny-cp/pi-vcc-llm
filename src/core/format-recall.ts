@@ -175,3 +175,17 @@ export const formatRecallOutput = (
 
   return `${header} \u2014 ${prefix}\n\n${formatted.join("\n\n")}`;
 };
+
+export const RECALL_LIMIT_BYTES = 50 * 1024;
+
+/** Clip once, after adding scope labels, pagination and expansion details. */
+export function limitRecall(text: string): string {
+  const size = Buffer.byteLength(text);
+  if (size <= RECALL_LIMIT_BYTES) return text;
+  const note = `\n[Recall truncated from ${size} bytes. Narrow the query or expand fewer entries.]`;
+  const budget = RECALL_LIMIT_BYTES - Buffer.byteLength(note);
+  const bytes = Buffer.allocUnsafe(budget);
+  // Buffer.write stops before a partial UTF-8 character.
+  const written = bytes.write(text, "utf8");
+  return bytes.toString("utf8", 0, written) + note;
+}

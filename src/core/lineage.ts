@@ -7,7 +7,7 @@ interface LineageSessionManagerLike {
   getEntries?: () => LineageEntryLike[];
 }
 
-export const getActiveLineageEntryIds = (sessionManager: LineageSessionManagerLike): Set<string> => {
+export const getActiveLineageEntryIds = (sessionManager: LineageSessionManagerLike, allowAllFallback = true): Set<string> => {
   try {
     const branch = sessionManager.getBranch() ?? [];
     if (branch.length > 0) {
@@ -17,6 +17,7 @@ export const getActiveLineageEntryIds = (sessionManager: LineageSessionManagerLi
     // fall through to defensive fallback
   }
 
+  if (!allowAllFallback) return new Set();
   try {
     const all = sessionManager.getEntries?.() ?? [];
     return new Set(all.map((e) => e.id).filter((id): id is string => Boolean(id)));
