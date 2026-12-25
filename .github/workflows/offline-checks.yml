@@ -40,5 +40,7 @@ jobs:
         run: bun run typecheck
       - name: Unit and regression tests (no real sessions)
         run: bun run test
+      - name: Verify aggregate budget audit on synthetic branches
+        run: python3 tests/test_audit_e06.py
       - name: Offline host lifecycle including semantic compaction
         run: bun run test:host

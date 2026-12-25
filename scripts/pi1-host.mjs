@@ -800,8 +800,38 @@ export default function () {
         firstId ??= goal.id;
         assert.equal(goal.id, firstId);
       }
-      semanticConfig(false);
       console.log(JSON.stringify({ e04Lifecycle: 'pass', checkpoints: 3 }));
+
+      // The first adaptive Delta hits the length limit. Only the next cut
+      // may grow, and must still use the last fresh E04 snapshot.
+      const adaptiveConfig = JSON.parse(readFileSync(vccConfigPath, 'utf8'));
+      adaptiveConfig.semanticCompaction.adaptiveBudget = { enabled: true, maxOutputTokens: 1024, maxTimeoutMs: 5000 };
+      writeFileSync(vccConfigPath, JSON.stringify(adaptiveConfig));
+      const successfulDelta = semanticReply;
+      const beforeAdaptive = semanticRequests.length;
+      for (const step of [0, 1]) {
+        faux.setResponses([fauxAssistantMessage('Checking.'), fauxAssistantMessage('Checked again.')]);
+        await session.prompt('Check the current state again.');
+        await session.prompt('Report the check.');
+        semanticReply = step === 0 ? {
+          choices: [{ finish_reason: 'length', message: { content: '{' } }],
+          usage: { prompt_tokens: 300, completion_tokens: 512, total_tokens: 812 },
+        } : successfulDelta;
+        const result = await session.compact('__pi_vcc__');
+        const { details } = session.sessionManager.getBranch().findLast(e => e.type === 'compaction');
+        const limit = step === 0 ? 512 : 1024;
+        assert.equal(semanticRequests.length, beforeAdaptive + step + 1);
+        assert.equal(semanticRequests.at(-1).body.max_tokens, limit);
+        assert.equal(details.updatePlan.mode, 'delta');
+        assert.equal(details.updatePlan.outputTokens, limit);
+        assert.equal(details.updatePlan.adaptiveBudget.provider, 'pi1-offline');
+        assert.equal(details.updatePlan.adaptiveBudget.reason, step === 0 ? 'initial' : 'truncated');
+        assert.equal(details.budgetPlan.semanticMaxOutputTokens, limit);
+        assert.equal(details.report.semantic.memory, step === 0 ? 'stale' : 'fresh');
+        assert(result.summary.includes(rule));
+      }
+      semanticConfig(false);
+      console.log(JSON.stringify({ e06Lifecycle: 'pass', deltaLimits: [512, 1024], requests: 2 }));
     } finally {
       writeFileSync(vccConfigPath, JSON.stringify({ overrideDefaultCompaction: true, debug: false, semanticCompaction: { enabled: false } }));
       if (semanticServer.listening) {

@@ -625,7 +625,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
       ? Math.max(2048, contextWindow - outputReserve - overhead)
       : keepRecentTokens;
     // The trigger remains advisory. E04-E optionally uses the soft retention target.
-    const budgetPlan = resolveContextBudget({
+    const budgetInputs = {
       contextWindow: ctx?.model?.contextWindow,
       maxOutputTokens: ctx?.model?.maxTokens,
       threshold: getModelThreshold(settings, ctx?.model),
@@ -634,7 +634,8 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
       safetyMarginTokens: 4096,
       semanticMaxOutputTokens: settings.semanticCompaction.enabled
         ? settings.semanticCompaction.maxOutputTokens : undefined,
-    });
+    };
+    const budgetPlan = resolveContextBudget(budgetInputs);
     const retention = settings.adaptiveRetention === true
       ? planRetention(budgetPlan, maxKeptTokens, branchEntries, ctx.model) : undefined;
     const ownCut = buildOwnCut(branchEntries as any[], {
@@ -904,7 +905,14 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
       return runSemanticCompaction({
         settings: { ...settings.semanticCompaction, endpoint },
         model: semanticModel,
-        onPlan: plan => { details.updatePlan = plan; },
+        budgetHost: ctx.model,
+        onPlan: plan => {
+          details.updatePlan = plan;
+          // Recompute only the advisory semantic headroom after mode selection.
+          if (plan.adaptiveBudget) details.budgetPlan = resolveContextBudget({
+            ...budgetInputs, semanticMaxOutputTokens: plan.outputTokens,
+          });
+        },
         branchEntries: branchEntries as any[],
         sources: semanticSources,
         signal: (event as any).signal,

@@ -676,6 +676,29 @@ The default endpoint works with an OpenAI-compatible local server such as llama.
 }
 ```
 
+**Adaptive semantic budgets (E06, off by default)**
+
+To try automatic limits on a model without a fixed budget, merge these fields into the existing `semanticCompaction` object. Keep the existing endpoint and other settings. This example starts at 2,000 tokens and 120 seconds and allows increases up to 6,144 tokens and 450 seconds.
+
+```json
+{
+  "enabled": true,
+  "lifecycle": true,
+  "incremental": true,
+  "maxOutputTokens": 2000,
+  "timeoutMs": 120000,
+  "adaptiveBudget": {
+    "enabled": true,
+    "maxOutputTokens": 6144,
+    "maxTimeoutMs": 450000
+  }
+}
+```
+
+Learning is local to the active branch, provider, exact model ID and update mode. A length stop raises the next output allowance for that mode. A timeout raises only the deadline. The limit covers all attempts together. An existing exact-ID token or time override keeps the fixed policy described below. An effort-only profile allows learning.
+
+Use `/pi-vcc-status` to preview the next adaptive limits. Use `/pi-vcc-status reset-budget` to start again for the selected provider and model on this branch. Removing `adaptiveBudget` disables the feature. See the [policy, limitations and trial procedure](docs/lim-e06-budgets.md).
+
 **Per-model semantic budgets**
 
 Optional entries under `semanticCompaction.modelBudgets` apply by exact model ID.
