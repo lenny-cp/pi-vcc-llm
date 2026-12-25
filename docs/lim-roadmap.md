@@ -1,6 +1,6 @@
 # LIM / VCC development roadmap
 
-Status (2026-12-25) — E05 A–C are under review against 33da263. E04 A–I remain in field trial. Real-engine acceptance is open.
+Status (2026-12-25) — E05 A–C merged at ca1a3f8. E06 is in development. E04 A–I remain in field trial. Real-engine acceptance is open.
 
 ## Source of truth
 
@@ -23,6 +23,7 @@ Status (2026-12-25) — E05 A–C are under review against 33da263. E04 A–I re
 | E04-I compaction status | Shared post-commit notification and [active branch statistics](lim-e04-long-sessions.md#e04-i--compaction-status) | Verify timing coverage, warning visibility and retry reporting in regular use |
 | E05 VCC Core Modernization | [Core and replay criteria](lim-e05-core.md) against 33da263 | Validate call outcomes, Codemode and long-session recall without changing E04 defaults |
 | E05 controlled benchmark | Final comparison | Matched tasks/model/quant/engine/profile, multiple trials, independent oracle and failure accounting |
+| E06 adaptive semantic budgets | [Opt-in planning and replay](lim-e06-budgets.md) | Verify provider/model isolation, recovery, deadlines, cooldown and live quality |
 
 ## Ownership and integration
 
