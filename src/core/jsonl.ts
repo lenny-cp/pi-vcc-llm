@@ -1,71 +1,53 @@
-import { closeSync, openSync, readSync } from "fs";
+import { closeSync, openSync, readSync } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
 
-/**
- * Stream a JSONL file line-by-line without materializing it as one string.
- * Large sessions can exceed V8's maximum string length before parsing even
- * starts (PR #26), so every reader shares this chunked splitter.
- *
- * Calls `onLine` per line (empty lines included; callers skip them). Returns
- * false when the file does not exist — Pi does not create a new session's
- * JSONL until its first persisted entry — and rethrows other IO errors.
- */
-export const forEachJsonlLine = (file: string, onLine: (line: Buffer) => void): boolean => {
+/** Parse a chunk at a time. The decoder carries split UTF-8 sequences, and
+ * the unfinished line is joined once even when it spans many chunks. */
+export function forEachSessionEntry(file: string, visit: (entry: any) => void): void {
   let fd: number;
   try {
     fd = openSync(file, "r");
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return false;
-    throw err;
+  } catch (error) {
+    // Pi creates a new session file only when the first entry is persisted.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
   }
 
-  const chunk = Buffer.allocUnsafe(64 * 1024);
-  let pending: Buffer[] = [];
-  let pendingLength = 0;
+  const accept = (line: string) => {
+    if (!line) return;
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      return; // tolerate malformed records and an incomplete final write
+    }
+    if (entry && typeof entry.type === "string") visit(entry);
+  };
 
   try {
-    let bytesRead: number;
-    while ((bytesRead = readSync(fd, chunk, 0, chunk.length, null)) > 0) {
+    const decoder = new StringDecoder("utf8");
+    const buffer = Buffer.allocUnsafe(64 * 1024);
+    const pending: string[] = [];
+    let n: number;
+    while ((n = readSync(fd, buffer, 0, buffer.length, null)) > 0) {
+      const chunk = decoder.write(buffer.subarray(0, n));
       let start = 0;
-      for (let i = 0; i < bytesRead; i++) {
-        if (chunk[i] !== 0x0a) continue;
-
-        const segment = chunk.subarray(start, i);
-        if (pendingLength > 0) {
-          pending.push(segment);
-          onLine(Buffer.concat(pending, pendingLength + segment.length));
-          pending = [];
-          pendingLength = 0;
+      for (let end = chunk.indexOf("\n"); end !== -1; end = chunk.indexOf("\n", start)) {
+        const part = chunk.slice(start, end);
+        if (pending.length) {
+          pending.push(part);
+          accept(pending.join(""));
+          pending.length = 0;
         } else {
-          onLine(segment);
+          accept(part);
         }
-        start = i + 1;
+        start = end + 1;
       }
-
-      if (start < bytesRead) {
-        const remainder = Buffer.from(chunk.subarray(start, bytesRead));
-        pending.push(remainder);
-        pendingLength += remainder.length;
-      }
+      if (start < chunk.length) pending.push(chunk.slice(start));
     }
-
-    // JSONL files normally end with a newline, but preserve a final partial line.
-    if (pendingLength > 0) onLine(Buffer.concat(pending, pendingLength));
+    pending.push(decoder.end());
+    accept(pending.join(""));
   } finally {
     closeSync(fd);
   }
-  return true;
-};
-
-/** Incomplete trailing writes and malformed records do not consume indices. */
-export function forEachSessionEntry(file: string, visit: (entry: any) => void): void {
-  forEachJsonlLine(file, line => {
-    if (!line.length) return;
-    let entry;
-    try {
-      entry = JSON.parse(line.toString("utf8"));
-    } catch {
-      return;
-    }
-    if (entry && typeof entry.type === "string") visit(entry);
-  });
 }
