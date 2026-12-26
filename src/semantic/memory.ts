@@ -1,3 +1,4 @@
+import type { BudgetHost } from "../core/semantic-budget";
 import type { SemanticCompactionSettings } from "../core/settings";
 import { Check } from "typebox/value";
 import { recallFiles } from "../core/file-index";
@@ -467,6 +468,7 @@ export const runSemanticCompaction = async (options: {
   model?: string;
   branchEntries: unknown[];
   sources: SemanticMessageSource[];
+  budgetHost?: BudgetHost;
   onPlan?: (plan: UpdatePlan) => void;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
@@ -484,7 +486,7 @@ export const runSemanticCompaction = async (options: {
   const enabled = settings.lifecycle === true;
   const checkpoint = resolveCheckpoint(options.branchEntries, enabled);
   const plan = enabled && settings.incremental === true
-    ? updatePlan(options.branchEntries, checkpoint?.index ?? -1, !!checkpoint?.active, settings, options.model)
+    ? updatePlan(options.branchEntries, checkpoint?.index ?? -1, !!checkpoint?.active, settings, options.model, options.budgetHost)
     : undefined;
   if (plan) options.onPlan?.(plan);
   const delta = plan?.mode === "delta";
@@ -530,12 +532,13 @@ export const runSemanticCompaction = async (options: {
   // Lifecycle retries append the violated rule at the very end, which keeps
   // the prompt prefix cacheable.
   const maxAttempts = settings.maxAttempts === 2 ? 2 : 1;
-  const deadlineAt = Date.now() + settings.timeoutMs;
+  const timeoutMs = plan?.adaptiveBudget?.timeoutMs ?? settings.timeoutMs;
+  const deadlineAt = Date.now() + timeoutMs;
   const controller = new AbortController();
   // Deterministic classification: when the shared deadline itself fires, the
   // failure is a timeout even if the linked abort is observed first.
   let deadlineExceeded = false;
-  const timer = setTimeout(() => { deadlineExceeded = true; controller.abort(); }, settings.timeoutMs);
+  const timer = setTimeout(() => { deadlineExceeded = true; controller.abort(); }, timeoutMs);
   const abortFromParent = () => controller.abort();
   if (options.signal?.aborted) controller.abort();
   else options.signal?.addEventListener("abort", abortFromParent, { once: true });

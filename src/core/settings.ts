@@ -1,3 +1,4 @@
+import { readAdaptiveBudget, type AdaptiveBudgetConfig } from "./semantic-budget";
 import { mkdirSync } from "fs";
 import { atomicWriteFile, readJsonConfig, updateJsonConfig } from "./config-file";
 import { dirname, join } from "path";
@@ -120,6 +121,7 @@ export interface SummaryBudgetSettings {
 export interface SemanticCompactionSettings {
   /** Exact model IDs. Unspecified IDs inherit the global budget. */
   modelBudgets?: Record<string, SemanticBudget>;
+  adaptiveBudget?: AdaptiveBudgetConfig;
   enabled: boolean;
   endpoint: string;
   /** @deprecated The compaction hook uses pi's active model ID. */
@@ -243,6 +245,7 @@ const normalizeSemanticCompactionSettings = (
     ? value as Partial<SemanticCompactionSettings>
     : {};
   const defaults = DEFAULT_SEMANTIC_COMPACTION_SETTINGS;
+  const adaptiveBudget = readAdaptiveBudget(candidate.adaptiveBudget);
   return {
     enabled: candidate.enabled === true,
     endpoint: typeof candidate.endpoint === "string" && candidate.endpoint.trim()
@@ -274,6 +277,7 @@ const normalizeSemanticCompactionSettings = (
       max: 2,
     }),
     disableThinking: candidate.disableThinking !== false,
+    ...(adaptiveBudget ? { adaptiveBudget } : {}),
     ...(candidate.lifecycle === true ? { lifecycle: true } : {}),
     ...(candidate.lifecycle === true && candidate.incremental === true ? { incremental: true } : {}),
     includeToolMetadata: candidate.includeToolMetadata !== false,

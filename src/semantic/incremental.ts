@@ -1,3 +1,4 @@
+import { planSemanticBudget, type BudgetHost } from "../core/semantic-budget";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import { assignIdentities, categories, LifecycleResponse } from "./lifecycle";
@@ -57,7 +58,7 @@ type Cut = { type?: string; details?: {
 } };
 
 export function updatePlan(branch: unknown[], lastGood: number, hasLifecycle: boolean,
-  settings: SemanticCompactionSettings, model?: string) {
+  settings: SemanticCompactionSettings, model?: string, host?: BudgetHost) {
   const cuts = (branch as Cut[]).flatMap((e, index) =>
     e?.type === "compaction" && e.details?.compactor === "pi-vcc" ? [{ ...e.details, index }] : []);
   const prior = cuts.filter(c => c.index <= lastGood);
@@ -78,15 +79,19 @@ export function updatePlan(branch: unknown[], lastGood: number, hasLifecycle: bo
   const delta = !failedDeltas && hasLifecycle && last?.semanticCompaction?.model === model && !periodic &&
     code !== "schema-validation" && code !== "invalid-json";
   const nano = /^mistral[- ]5[- ]nano(?:[- ]|$)/i.test(model ?? "");
+  const mode = delta ? "delta" as const : "full" as const;
+  const initial = delta && nano ? Math.min(1600, settings.maxOutputTokens) : settings.maxOutputTokens;
+  const learned = planSemanticBudget(settings, branch, host, model, mode, initial);
   return {
     schemaVersion: 1 as const,
-    mode: delta ? "delta" as const : "full" as const,
+    mode,
     reason: delta ? "continuation" : periodic ? "periodic" : hasLifecycle ? "reconcile" : "baseline",
     ageBefore: lastGood < 0 ? null : since.length,
     repeatedFailure: repeated,
     reducedInput: reduced && settings.maxInputChars > 1000,
     inputChars: reduced ? Math.min(settings.maxInputChars, Math.max(1000, Math.floor(settings.maxInputChars / 2))) : settings.maxInputChars,
-    outputTokens: delta && nano && code !== "truncated" ? Math.min(1600, settings.maxOutputTokens) : settings.maxOutputTokens,
+    outputTokens: learned?.outputTokens ?? (code === "truncated" ? settings.maxOutputTokens : initial),
+    ...(learned ? { adaptiveBudget: learned.adaptiveBudget } : {}),
   };
 }
 export type UpdatePlan = ReturnType<typeof updatePlan>;
