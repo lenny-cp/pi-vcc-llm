@@ -4,6 +4,8 @@ import json
 from collections import Counter
 from pathlib import Path
 
+MEMORY = ("custom", "pi-vcc-semantic-memory-v1")
+
 
 def ancestry(path):
     # Keep links and roles, not prompt or tool bodies. Last persisted leaf per file.
@@ -25,7 +27,7 @@ def ancestry(path):
     chain = []
     while leaf is not None:
         parent, kind, custom, role, details = entries.pop(leaf)
-        chain.append((leaf, kind, custom, role, details))
+        chain.append((leaf, parent, kind, custom, role, details))
         leaf = parent
     return reversed(chain)
 
@@ -78,8 +80,11 @@ def budget_metrics(counts, plan, report, linked):
 def audit(path):
     counts = Counter()
     roles = {}
-    previous = None
-    for entry_id, kind, custom, role, details in ancestry(path):
+    kinds = {}
+    for entry_id, parent_id, kind, custom, role, details in ancestry(path):
+        # Linked means the immediate parent is a memory entry, wherever it sits in the file.
+        linked = kinds.get(parent_id) == MEMORY
+        kinds[entry_id] = (kind, custom)
         if kind == "message":
             roles[entry_id] = role
         if kind == "compaction" and details and details.get("compactor") == "pi-vcc":
@@ -99,7 +104,7 @@ def audit(path):
                     counts["file_checkpoints"] += 1
                     counts["file_events"] += len(files.get("events", []))
                 if plan.get("schemaVersion") == 1 and plan.get("mode") in ("delta", "full"):
-                    budget_metrics(counts, plan, report, previous == ("custom", "pi-vcc-semantic-memory-v1"))
+                    budget_metrics(counts, plan, report, linked)
                     mode = plan["mode"]
                     counts[mode + "_planned"] += 1
                     counts[mode + "_fresh"] += int(state == "fresh")
@@ -117,7 +122,7 @@ def audit(path):
                 if failure:
                     counts[failure if failure in ("timeout", "truncated", "schema-validation") else "other_failure"] += 1
                 if state == "fresh":
-                    if previous != ("custom", "pi-vcc-semantic-memory-v1"):
+                    if not linked:
                         counts["unlinked_memory"] += 1
                     if lifecycle.get("schemaVersion") != 1:
                         counts["missing_index"] += 1
@@ -129,7 +134,6 @@ def audit(path):
                         for ref in item["references"]:
                             if ref["entryId"] not in roles or roles[ref["entryId"]] != ref["role"]:
                                 counts["invalid_references"] += 1
-        previous = (kind, custom)
     return counts
 
 
